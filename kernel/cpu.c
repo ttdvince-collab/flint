@@ -158,6 +158,7 @@ struct interrupt_frame *interrupt_dispatch(struct interrupt_frame *frame)
         ticks++;
         pic_eoi(0);
         net_tick();
+        usb_poll();
         proc_wake_sleepers();
         if (ticks % 10 == 0)
             return proc_schedule(frame);

@@ -24,6 +24,7 @@ struct dns_entry {
 };
 
 static struct flint_net_info config;
+static struct nic nic;
 static struct arp_entry arp_table[ARP_ENTRIES];
 static int arp_next;
 static enum dhcp_state dhcp_state;
@@ -71,7 +72,7 @@ static void ethernet_send(const uint8_t destination[6], uint16_t type, const uin
     memcpy(frame + 6, config.mac, 6);
     put16(frame + 12, type);
     memcpy(frame + ETHERNET_HEADER, payload, length);
-    e1000_send(frame, ETHERNET_HEADER + length);
+    nic.send(frame, ETHERNET_HEADER + length);
 }
 
 static void arp_learn(uint32_t ip, const uint8_t mac[6])
@@ -355,12 +356,13 @@ static void ip_receive(const uint8_t *packet, size_t length)
 
 void net_init(void)
 {
-    if (!e1000_init(config.mac)) {
-        kprintf("net: no e1000 network card found\n");
+    if (!e1000_init(config.mac, &nic) && !rtl8169_init(config.mac, &nic)) {
+        kprintf("net: no supported network card found\n");
         return;
     }
     config.present = 1;
-    kprintf("net: e1000 at %x:%x:%x:%x:%x:%x, asking dhcp\n", config.mac[0], config.mac[1], config.mac[2],
+    str_copy(config.card, nic.name, sizeof(config.card));
+    kprintf("net: %s at %x:%x:%x:%x:%x:%x, asking dhcp\n", nic.name, config.mac[0], config.mac[1], config.mac[2],
             config.mac[3], config.mac[4], config.mac[5]);
     dhcp_xid = 0x464c0000u ^ (uint32_t)timer_ticks() ^ (uint32_t)config.mac[5] << 8;
     dhcp_state = DHCP_SELECTING;
@@ -388,7 +390,7 @@ void net_tick(void)
     if (!config.present)
         return;
     size_t length;
-    while ((length = e1000_receive(receive_frame, sizeof(receive_frame))) > 0) {
+    while ((length = nic.receive(receive_frame, sizeof(receive_frame))) > 0) {
         if (length < ETHERNET_HEADER)
             continue;
         entropy_add(length ^ get32(receive_frame + length - 4));

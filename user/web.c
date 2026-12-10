@@ -54,14 +54,23 @@ static void print_page(const struct page *page)
 
 int main(int argc, char **argv)
 {
-    bool raw = argc > 1 && !strcmp(argv[1], "-r");
-    const char *target = argc > (raw ? 2 : 1) ? argv[raw ? 2 : 1] : 0;
+    bool raw = false;
+    const char *form_body = 0;
+    const char *target = 0;
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "-r"))
+            raw = true;
+        else if (!strcmp(argv[i], "-d") && i + 1 < argc)
+            form_body = argv[++i];
+        else
+            target = argv[i];
+    }
     if (!target) {
-        puts("usage: web [-r] <address>, for example: web en.wikipedia.org/wiki/Linux");
+        puts("usage: web [-r] [-d form-data] <address>, for example: web en.wikipedia.org/wiki/Linux");
         return 1;
     }
     struct http_result result;
-    if (!http_fetch(target, &result, show_progress, 0)) {
+    if (!http_request(target, form_body, &result, show_progress, 0)) {
         printf("web: %s\n", result.error);
         return 1;
     }
@@ -72,7 +81,8 @@ int main(int argc, char **argv)
         puts("");
     } else {
         bool html = !strncmp(result.content_type, "text/html", 9) || !strncmp(result.content_type, "application/xhtml", 17);
-        struct page *page = html ? page_from_html(result.body, COLUMNS, result.url) : page_from_text(result.body, COLUMNS);
+        struct page_context context = { .base_url = result.url };
+        struct page *page = html ? page_from_html(result.body, COLUMNS, &context) : page_from_text(result.body, COLUMNS);
         if (page) {
             if (page->title[0])
                 printf("\x1b[93m%s\x1b[0m\n\n", page->title);

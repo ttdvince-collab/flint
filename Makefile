@@ -9,6 +9,7 @@ OVMF := /usr/share/ovmf/OVMF.fd
 FONT := /usr/share/consolefonts/Lat15-Terminus16.psf.gz
 LIMINE_BRANCH := v9.x-binary
 BEARSSL_TAG := v0.6
+STB_COMMIT := 6b5799bae8a1fe3792691ef4b72ae26434c3e799
 CA_BUNDLE := /etc/ssl/certs/ca-certificates.crt
 
 BUILD := build
@@ -18,7 +19,7 @@ COMMON_FLAGS := -target x86_64-unknown-none-elf -std=gnu17 -O2 -Wall -Wextra -ff
 	-fno-stack-protector -fno-stack-check -fno-pic -fno-pie -mgeneral-regs-only -mno-red-zone \
 	-Iinclude -MMD -MP
 KERNEL_CFLAGS := $(COMMON_FLAGS) -mcmodel=kernel -Ilimine
-USER_CFLAGS := $(COMMON_FLAGS) -Iuser -Iuser/libc -Ibearssl/inc
+USER_CFLAGS := $(COMMON_FLAGS) -Iuser -Iuser/libc -Ibearssl/inc -Istb
 BEARSSL_CFLAGS := -target x86_64-unknown-none-elf -std=gnu17 -O2 -w -ffreestanding -fno-stack-protector \
 	-fno-pic -fno-pie -mgeneral-regs-only -mno-red-zone -Iuser/libc -Ibearssl/inc -Ibearssl/src \
 	-DBR_USE_URANDOM=0 -DBR_USE_WIN32_RAND=0 -DBR_USE_GETENTROPY=0 -DBR_USE_UNIX_TIME=0 -DBR_USE_WIN32_TIME=0 \
@@ -27,7 +28,7 @@ BEARSSL_CFLAGS := -target x86_64-unknown-none-elf -std=gnu17 -O2 -w -ffreestandi
 COMMON_SOURCES := $(wildcard common/*.c)
 KERNEL_SOURCES := $(wildcard kernel/*.c)
 USER_LIB_SOURCES := user/lib.c user/terminal.c user/shell.c
-WEB_SOURCES := user/url.c user/http.c user/html.c
+WEB_SOURCES := user/url.c user/http.c user/html.c user/css.c
 PROGRAMS := desktop fetch hello crash web browser
 WEB_PROGRAMS := web browser
 
@@ -35,7 +36,8 @@ ASSETS_C := $(BUILD)/assets.c
 KERNEL_OBJECTS := $(patsubst %.c,$(BUILD)/kernel/%.o,$(KERNEL_SOURCES) $(COMMON_SOURCES)) \
 	$(BUILD)/kernel/assets.o $(BUILD)/kernel/interrupts.o
 USER_LIB_OBJECTS := $(patsubst %.c,$(BUILD)/user/%.o,$(USER_LIB_SOURCES) $(COMMON_SOURCES)) $(BUILD)/user/assets.o
-WEB_OBJECTS := $(patsubst %.c,$(BUILD)/user/%.o,$(WEB_SOURCES)) $(BUILD)/user/trust_anchors.o
+WEB_OBJECTS := $(patsubst %.c,$(BUILD)/user/%.o,$(WEB_SOURCES)) $(BUILD)/user/trust_anchors.o \
+	$(BUILD)/user/stb_image.o
 PROGRAM_BINARIES := $(addprefix $(BUILD)/rootfs/bin/,$(PROGRAMS))
 ROOTFS_FILES := $(wildcard rootfs/*)
 
@@ -59,6 +61,10 @@ bearssl/inc/bearssl.h:
 
 bearssl/build/brssl: bearssl/inc/bearssl.h
 	$(MAKE) -C bearssl build/brssl
+
+stb/stb_image.h:
+	mkdir -p stb
+	curl -fsSL -o $@ https://raw.githubusercontent.com/nothings/stb/$(STB_COMMIT)/stb_image.h
 
 $(BUILD)/trust_anchors.c: bearssl/build/brssl $(CA_BUNDLE)
 	mkdir -p $(dir $@)
@@ -85,13 +91,17 @@ $(BUILD)/kernel/interrupts.o: kernel/interrupts.asm
 $(BUILD)/flint.elf: $(KERNEL_OBJECTS) kernel/linker.ld
 	$(LD) -nostdlib -static -z max-page-size=0x1000 -T kernel/linker.ld $(KERNEL_OBJECTS) -o $@
 
-$(BUILD)/user/%.o: %.c | bearssl/inc/bearssl.h
+$(BUILD)/user/%.o: %.c | bearssl/inc/bearssl.h stb/stb_image.h
 	mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
 $(BUILD)/user/assets.o: $(ASSETS_C)
 	mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+$(BUILD)/user/stb_image.o: user/stb_image.c user/stb.h stb/stb_image.h
+	mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -w -c $< -o $@
 
 $(BUILD)/user/trust_anchors.o: $(BUILD)/trust_anchors.c
 	mkdir -p $(dir $@)
@@ -140,6 +150,6 @@ clean:
 	rm -rf $(BUILD) $(ISO)
 
 distclean: clean
-	rm -rf limine bearssl
+	rm -rf limine bearssl stb
 
 -include $(shell find $(BUILD) -name '*.d' 2>/dev/null)

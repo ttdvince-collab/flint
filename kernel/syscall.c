@@ -310,6 +310,21 @@ static int64_t sys_win_blit(int id, uint64_t dest, int width, int height, uint64
     return window_blit(id, (uint32_t *)dest, width, height, x, y);
 }
 
+static int64_t sys_devices(uint64_t address, int max)
+{
+    if (max < 0 || !user_range(address, (size_t)max * FLINT_DEVICE_NAME))
+        return -1;
+    return device_list((char (*)[FLINT_DEVICE_NAME])address, max);
+}
+
+static int64_t sys_power(int action)
+{
+    kprintf("flint: %s\n", action == POWER_OFF ? "powering off" : "rebooting");
+    if (action == POWER_OFF)
+        power_off();
+    power_reboot();
+}
+
 static int64_t invoke(struct interrupt_frame *f)
 {
     switch (f->rax) {
@@ -386,6 +401,10 @@ static int64_t invoke(struct interrupt_frame *f)
         return sys_win_list(f->rdi, (int)f->rsi);
     case SYS_WIN_BLIT:
         return sys_win_blit((int)f->rdi, f->rsi, (int)f->rdx, (int)f->r10, f->r8);
+    case SYS_DEVICES:
+        return sys_devices(f->rdi, (int)f->rsi);
+    case SYS_POWER:
+        return sys_power((int)f->rdi);
     default:
         return -1;
     }

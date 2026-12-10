@@ -35,6 +35,16 @@ void exit(int code)
         ;
 }
 
+int device_list(char (*names)[FLINT_DEVICE_NAME], int max)
+{
+    return (int)syscall2(SYS_DEVICES, names, max);
+}
+
+void power(enum flint_power action)
+{
+    syscall1(SYS_POWER, action);
+}
+
 long write(int fd, const void *buffer, size_t length)
 {
     return syscall3(SYS_WRITE, fd, buffer, length);

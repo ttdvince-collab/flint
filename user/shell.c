@@ -9,7 +9,7 @@ static void command_help(int argc, char **argv)
 {
     (void)argc;
     (void)argv;
-    puts("commands: help ls cat write rm ps run net echo uptime clear");
+    puts("commands: help ls cat write rm ps run net lsdev echo uptime clear reboot shutdown");
     puts("programs: fetch web browser hello crash");
     puts("any program in bin/ can be started by name, for example: web example.com");
 }
@@ -144,11 +144,35 @@ static void command_net(int argc, char **argv)
     format_ip(ip, sizeof(ip), info.ip);
     format_ip(gateway, sizeof(gateway), info.gateway);
     format_ip(dns, sizeof(dns), info.dns);
-    printf("mac %x:%x:%x:%x:%x:%x\n", info.mac[0], info.mac[1], info.mac[2], info.mac[3], info.mac[4], info.mac[5]);
+    printf("card %s  mac %x:%x:%x:%x:%x:%x\n", info.card, info.mac[0], info.mac[1], info.mac[2], info.mac[3], info.mac[4], info.mac[5]);
     if (info.configured)
         printf("ip %s  gateway %s  dns %s\n", ip, gateway, dns);
     else
         puts("waiting for dhcp");
+}
+
+static void command_lsdev(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    static char names[96][FLINT_DEVICE_NAME];
+    int count = device_list(names, 96);
+    for (int i = 0; i < count; i++)
+        puts(names[i]);
+}
+
+static void command_reboot(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    power(POWER_REBOOT);
+}
+
+static void command_shutdown(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    power(POWER_OFF);
 }
 
 struct command {
@@ -160,7 +184,8 @@ static const struct command commands[] = {
     { "help", command_help }, { "ls", command_ls },         { "cat", command_cat },
     { "write", command_write }, { "rm", command_rm },       { "ps", command_ps },
     { "echo", command_echo },   { "uptime", command_uptime }, { "clear", command_clear },
-    { "run", command_run },     { "net", command_net },
+    { "run", command_run },     { "net", command_net },       { "lsdev", command_lsdev },
+    { "reboot", command_reboot }, { "shutdown", command_shutdown },
 };
 
 void shell_execute(const char *input)

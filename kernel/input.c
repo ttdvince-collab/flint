@@ -19,7 +19,7 @@ static uint8_t mouse_packet[4];
 static int mouse_packet_size = 3;
 static int mouse_index;
 
-static void push_event(struct flint_event event)
+void input_push(struct flint_event event)
 {
     if (queue_head - queue_tail == QUEUE_SIZE)
         return;
@@ -76,6 +76,10 @@ static void enable_wheel(void)
 
 void input_init(void)
 {
+    if (inb(PS2_STATUS) == 0xff) {
+        kprintf("input: no ps/2 controller\n");
+        return;
+    }
     while (inb(PS2_STATUS) & 1)
         inb(PS2_DATA);
     controller_command(0xa8);
@@ -90,6 +94,7 @@ void input_init(void)
     mouse_command(0xf6);
     enable_wheel();
     mouse_command(0xf4);
+    kprintf("input: ps/2 keyboard and mouse enabled\n");
 }
 
 static int extended_key(uint8_t code)
@@ -156,7 +161,7 @@ void keyboard_irq(void)
     }
     int key = was_extended ? extended_key(code) : translate_key(code);
     if (key)
-        push_event((struct flint_event){ .type = EVENT_KEY, .key = key });
+        input_push((struct flint_event){ .type = EVENT_KEY, .key = key });
 }
 
 void mouse_irq(void)
@@ -175,5 +180,5 @@ void mouse_irq(void)
     int dx = mouse_packet[1] - ((flags & 0x10) ? 256 : 0);
     int dy = mouse_packet[2] - ((flags & 0x20) ? 256 : 0);
     int wheel = mouse_packet_size == 4 ? (int8_t)(mouse_packet[3] << 4) >> 4 : 0;
-    push_event((struct flint_event){ .type = EVENT_MOUSE, .dx = dx, .dy = -dy, .buttons = flags & 7, .wheel = wheel });
+    input_push((struct flint_event){ .type = EVENT_MOUSE, .dx = dx, .dy = -dy, .buttons = flags & 7, .wheel = wheel });
 }

@@ -1,0 +1,761 @@
+#include "kernel.h"
+
+#define MAX_CONTROLLERS 4
+#define MAX_HID 16
+#define RING_TRBS 256
+#define EVENT_TRBS 256
+
+#define TRB_NORMAL 1
+#define TRB_SETUP 2
+#define TRB_DATA 3
+#define TRB_STATUS 4
+#define TRB_LINK 6
+#define TRB_ENABLE_SLOT 9
+#define TRB_DISABLE_SLOT 10
+#define TRB_ADDRESS_DEVICE 11
+#define TRB_CONFIGURE_ENDPOINT 12
+#define TRB_EVALUATE_CONTEXT 13
+#define TRB_TRANSFER_EVENT 32
+#define TRB_COMMAND_COMPLETION 33
+#define TRB_PORT_CHANGE 34
+
+#define TRB_CYCLE 1u
+#define TRB_TOGGLE 2u
+#define TRB_IOC (1u << 5)
+#define TRB_IDT (1u << 6)
+#define TRB_DIR_IN (1u << 16)
+
+#define CC_SUCCESS 1
+#define CC_SHORT_PACKET 13
+
+#define PORT_CCS (1u << 0)
+#define PORT_PED (1u << 1)
+#define PORT_PR (1u << 4)
+#define PORT_PP (1u << 9)
+#define PORT_CHANGES (0x7fu << 17)
+#define PORT_CSC (1u << 17)
+#define PORT_PRC (1u << 21)
+
+#define SPEED_FULL 1
+#define SPEED_LOW 2
+#define SPEED_HIGH 3
+
+#define HID_KEYBOARD 1
+#define HID_MOUSE 2
+
+struct trb {
+    uint64_t param;
+    uint32_t status;
+    uint32_t control;
+};
+
+struct ring {
+    volatile struct trb *trbs;
+    uint64_t phys;
+    unsigned index;
+    uint32_t cycle;
+};
+
+struct xhci {
+    volatile uint8_t *cap;
+    volatile uint8_t *op;
+    volatile uint8_t *runtime;
+    volatile uint32_t *doorbells;
+    int ports;
+    int slots;
+    int context_size;
+    volatile uint64_t *dcbaa;
+    struct ring commands;
+    volatile struct trb *events;
+    uint64_t events_phys;
+    unsigned event_index;
+    uint32_t event_cycle;
+    uint64_t pending_ports;
+};
+
+struct hid {
+    struct xhci *hc;
+    int slot;
+    int dci;
+    int kind;
+    int port;
+    int interface;
+    struct ring ring;
+    uint8_t *buffer;
+    uint64_t buffer_phys;
+    int length;
+    uint8_t previous[8];
+};
+
+struct interface_info {
+    int number;
+    int kind;
+    int endpoint;
+    int max_packet;
+    int interval;
+};
+
+static struct xhci controllers[MAX_CONTROLLERS];
+static int controller_count;
+static struct hid hids[MAX_HID];
+static int hid_count;
+static bool caps_lock;
+static int repeat_key;
+static uint64_t repeat_at;
+
+static const char usage_normal[] = "abcdefghijklmnopqrstuvwxyz1234567890\n\x1b\b\t -=[]\\\\;'`,./";
+static const char usage_shifted[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ!@#$%^&*()\n\x1b\b\t _+{}||:\"~<>?";
+static const char keypad[] = "/*-+\n1234567890.";
+
+static void delay_ms(int ms)
+{
+    for (int i = 0; i < ms * 1000; i++)
+        inb(0x80);
+}
+
+static uint32_t read32(volatile uint8_t *base, uint32_t offset)
+{
+    return *(volatile uint32_t *)(base + offset);
+}
+
+static void write32(volatile uint8_t *base, uint32_t offset, uint32_t value)
+{
+    *(volatile uint32_t *)(base + offset) = value;
+}
+
+static void write64(volatile uint8_t *base, uint32_t offset, uint64_t value)
+{
+    write32(base, offset, (uint32_t)value);
+    write32(base, offset + 4, (uint32_t)(value >> 32));
+}
+
+static uint64_t alloc_page(void **virt)
+{
+    uint64_t phys = pmm_alloc();
+    if (!phys)
+        panic("usb: out of memory");
+    *virt = phys_to_virt(phys);
+    return phys;
+}
+
+static void ring_init(struct ring *ring)
+{
+    void *virt;
+    ring->phys = alloc_page(&virt);
+    ring->trbs = virt;
+    ring->index = 0;
+    ring->cycle = 1;
+}
+
+static uint64_t ring_push(struct ring *ring, uint64_t param, uint32_t status, uint32_t control)
+{
+    volatile struct trb *trb = &ring->trbs[ring->index];
+    uint64_t address = ring->phys + ring->index * sizeof(struct trb);
+    trb->param = param;
+    trb->status = status;
+    __sync_synchronize();
+    trb->control = control | ring->cycle;
+    if (++ring->index == RING_TRBS - 1) {
+        volatile struct trb *link = &ring->trbs[RING_TRBS - 1];
+        link->param = ring->phys;
+        link->status = 0;
+        __sync_synchronize();
+        link->control = TRB_LINK << 10 | TRB_TOGGLE | ring->cycle;
+        ring->cycle ^= 1;
+        ring->index = 0;
+    }
+    return address;
+}
+
+static void ring_doorbell(struct xhci *hc, int slot, uint32_t target)
+{
+    __sync_synchronize();
+    hc->doorbells[slot] = target;
+}
+
+static uint32_t trb_type(const struct trb *trb)
+{
+    return (trb->control >> 10) & 0x3f;
+}
+
+static uint32_t completion_code(const struct trb *trb)
+{
+    return trb->status >> 24;
+}
+
+static bool next_event(struct xhci *hc, struct trb *out)
+{
+    volatile struct trb *event = &hc->events[hc->event_index];
+    if ((event->control & TRB_CYCLE) != hc->event_cycle)
+        return false;
+    out->param = event->param;
+    out->status = event->status;
+    out->control = event->control;
+    if (++hc->event_index == EVENT_TRBS) {
+        hc->event_index = 0;
+        hc->event_cycle ^= 1;
+    }
+    write64(hc->runtime, 0x38, (hc->events_phys + hc->event_index * sizeof(struct trb)) | 8);
+    return true;
+}
+
+static int key_from_usage(int usage, bool shift)
+{
+    if (usage >= 0x04 && usage <= 0x38) {
+        char c = shift ? usage_shifted[usage - 0x04] : usage_normal[usage - 0x04];
+        if (caps_lock && c >= 'a' && c <= 'z')
+            c -= 32;
+        else if (caps_lock && c >= 'A' && c <= 'Z')
+            c += 32;
+        return (unsigned char)c;
+    }
+    if (usage >= 0x54 && usage <= 0x63)
+        return keypad[usage - 0x54];
+    switch (usage) {
+    case 0x4a:
+        return KEY_HOME;
+    case 0x4b:
+        return KEY_PAGE_UP;
+    case 0x4c:
+        return KEY_DELETE;
+    case 0x4d:
+        return KEY_END;
+    case 0x4e:
+        return KEY_PAGE_DOWN;
+    case 0x4f:
+        return KEY_RIGHT;
+    case 0x50:
+        return KEY_LEFT;
+    case 0x51:
+        return KEY_DOWN;
+    case 0x52:
+        return KEY_UP;
+    default:
+        return 0;
+    }
+}
+
+static bool report_has(const uint8_t *report, int usage)
+{
+    for (int i = 2; i < 8; i++)
+        if (report[i] == usage)
+            return true;
+    return false;
+}
+
+static void keyboard_report(struct hid *hid, const uint8_t *report, int length)
+{
+    if (length < 8 || report[2] == 1)
+        return;
+    bool shift = report[0] & 0x22;
+    for (int i = 2; i < 8; i++) {
+        int usage = report[i];
+        if (usage < 4 || report_has(hid->previous, usage))
+            continue;
+        if (usage == 0x39) {
+            caps_lock = !caps_lock;
+            continue;
+        }
+        int key = key_from_usage(usage, shift);
+        if (!key)
+            continue;
+        input_push((struct flint_event){ .type = EVENT_KEY, .key = key });
+        repeat_key = key;
+        repeat_at = timer_ticks() + TIMER_HZ / 2;
+    }
+    if (repeat_key && !report[2])
+        repeat_key = 0;
+    memcpy(hid->previous, report, 8);
+    entropy_add(report[2] | (uint64_t)report[0] << 8);
+}
+
+static void mouse_report(const uint8_t *report, int length)
+{
+    if (length < 3)
+        return;
+    int wheel = length >= 4 ? -(int8_t)report[3] : 0;
+    input_push((struct flint_event){ .type = EVENT_MOUSE,
+                                     .dx = (int8_t)report[1],
+                                     .dy = (int8_t)report[2],
+                                     .buttons = report[0] & 7,
+                                     .wheel = wheel });
+    entropy_add(report[1] | (uint64_t)report[2] << 8);
+}
+
+static void hid_queue(struct hid *hid)
+{
+    ring_push(&hid->ring, hid->buffer_phys, (uint32_t)hid->length, TRB_NORMAL << 10 | TRB_IOC);
+    ring_doorbell(hid->hc, hid->slot, (uint32_t)hid->dci);
+}
+
+static void transfer_event(struct xhci *hc, const struct trb *event)
+{
+    int slot = (int)(event->control >> 24);
+    int dci = (int)((event->control >> 16) & 0x1f);
+    for (int i = 0; i < hid_count; i++) {
+        struct hid *hid = &hids[i];
+        if (hid->hc != hc || hid->slot != slot || hid->dci != dci)
+            continue;
+        uint32_t code = completion_code(event);
+        if (code == CC_SUCCESS || code == CC_SHORT_PACKET) {
+            int received = hid->length - (int)(event->status & 0xffffff);
+            if (hid->kind == HID_KEYBOARD)
+                keyboard_report(hid, hid->buffer, received);
+            else
+                mouse_report(hid->buffer, received);
+        }
+        hid_queue(hid);
+        return;
+    }
+}
+
+static void dispatch_event(struct xhci *hc, const struct trb *event)
+{
+    uint32_t type = trb_type(event);
+    if (type == TRB_TRANSFER_EVENT)
+        transfer_event(hc, event);
+    else if (type == TRB_PORT_CHANGE)
+        hc->pending_ports |= 1ULL << ((event->param >> 24) & 0x3f);
+}
+
+static bool wait_event(struct xhci *hc, uint32_t type, uint64_t command, int slot, struct trb *result)
+{
+    for (int spin = 0; spin < 1000000; spin++) {
+        struct trb event;
+        if (!next_event(hc, &event)) {
+            inb(0x80);
+            continue;
+        }
+        bool match = trb_type(&event) == type &&
+                     (type == TRB_COMMAND_COMPLETION ? event.param == command
+                                                     : (int)(event.control >> 24) == slot &&
+                                                           ((event.control >> 16) & 0x1f) == 1);
+        if (match) {
+            *result = event;
+            return true;
+        }
+        dispatch_event(hc, &event);
+    }
+    return false;
+}
+
+static int run_command(struct xhci *hc, uint64_t param, uint32_t control)
+{
+    uint64_t address = ring_push(&hc->commands, param, 0, control);
+    ring_doorbell(hc, 0, 0);
+    struct trb event;
+    if (!wait_event(hc, TRB_COMMAND_COMPLETION, address, 0, &event) || completion_code(&event) != CC_SUCCESS)
+        return -1;
+    return (int)(event.control >> 24);
+}
+
+struct device {
+    struct xhci *hc;
+    int slot;
+    int port;
+    int speed;
+    struct ring control;
+    uint8_t *input;
+    uint64_t input_phys;
+    uint8_t *data;
+    uint64_t data_phys;
+};
+
+static uint32_t *context(struct xhci *hc, uint8_t *base, int index)
+{
+    return (uint32_t *)(base + index * hc->context_size);
+}
+
+static bool control_transfer(struct device *dev, uint8_t type, uint8_t request, uint16_t value, uint16_t index,
+                             uint16_t length)
+{
+    uint64_t setup = type | (uint64_t)request << 8 | (uint64_t)value << 16 | (uint64_t)index << 32 |
+                     (uint64_t)length << 48;
+    bool in = type & 0x80;
+    uint32_t transfer_type = length ? (in ? 3u : 2u) : 0u;
+    ring_push(&dev->control, setup, 8, TRB_SETUP << 10 | TRB_IDT | transfer_type << 16);
+    if (length)
+        ring_push(&dev->control, dev->data_phys, length, TRB_DATA << 10 | (in ? TRB_DIR_IN : 0));
+    ring_push(&dev->control, 0, 0, TRB_STATUS << 10 | TRB_IOC | (length && in ? 0 : TRB_DIR_IN));
+    ring_doorbell(dev->hc, dev->slot, 1);
+    struct trb event;
+    if (!wait_event(dev->hc, TRB_TRANSFER_EVENT, 0, dev->slot, &event))
+        return false;
+    uint32_t code = completion_code(&event);
+    return code == CC_SUCCESS || code == CC_SHORT_PACKET;
+}
+
+static int default_packet_size(int speed)
+{
+    switch (speed) {
+    case SPEED_FULL:
+    case SPEED_LOW:
+        return 8;
+    case SPEED_HIGH:
+        return 64;
+    default:
+        return 512;
+    }
+}
+
+static bool address_device(struct device *dev)
+{
+    struct xhci *hc = dev->hc;
+    void *virt;
+    uint64_t output = alloc_page(&virt);
+    hc->dcbaa[dev->slot] = output;
+    dev->input_phys = alloc_page(&virt);
+    dev->input = virt;
+    dev->data_phys = alloc_page(&virt);
+    dev->data = virt;
+    ring_init(&dev->control);
+    context(hc, dev->input, 0)[1] = 3;
+    uint32_t *slot = context(hc, dev->input, 1);
+    slot[0] = (uint32_t)dev->speed << 20 | 1u << 27;
+    slot[1] = (uint32_t)dev->port << 16;
+    uint32_t *ep0 = context(hc, dev->input, 2);
+    ep0[1] = 3u << 1 | 4u << 3 | (uint32_t)default_packet_size(dev->speed) << 16;
+    ep0[2] = (uint32_t)dev->control.phys | 1;
+    ep0[3] = (uint32_t)(dev->control.phys >> 32);
+    ep0[4] = 8;
+    return run_command(hc, dev->input_phys, TRB_ADDRESS_DEVICE << 10 | (uint32_t)dev->slot << 24) >= 0;
+}
+
+static void fix_packet_size(struct device *dev)
+{
+    int size = dev->data[7];
+    if (dev->speed > SPEED_HIGH)
+        size = 1 << size;
+    if (!size || size == default_packet_size(dev->speed))
+        return;
+    struct xhci *hc = dev->hc;
+    uint32_t *control = context(hc, dev->input, 0);
+    control[0] = 0;
+    control[1] = 2;
+    uint32_t *ep0 = context(hc, dev->input, 2);
+    ep0[1] = (ep0[1] & 0xffff) | (uint32_t)size << 16;
+    run_command(hc, dev->input_phys, TRB_EVALUATE_CONTEXT << 10 | (uint32_t)dev->slot << 24);
+}
+
+static int xhci_interval(int speed, int interval)
+{
+    if (speed == SPEED_FULL || speed == SPEED_LOW) {
+        int exponent = 3;
+        while (exponent < 10 && (1 << (exponent + 1)) <= interval * 8)
+            exponent++;
+        return exponent;
+    }
+    int exponent = interval - 1;
+    return exponent < 0 ? 0 : exponent > 15 ? 15 : exponent;
+}
+
+static int parse_interfaces(const uint8_t *config, int total, struct interface_info *out, int max)
+{
+    int count = 0;
+    struct interface_info *current = 0;
+    for (int offset = 0; offset + 2 <= total && config[offset] >= 2; offset += config[offset]) {
+        const uint8_t *desc = config + offset;
+        if (desc[1] == 4) {
+            current = 0;
+            if (count < max && desc[5] == 3 && desc[6] == 1 && (desc[7] == 1 || desc[7] == 2)) {
+                current = &out[count++];
+                *current = (struct interface_info){ .number = desc[2], .kind = desc[7] };
+            }
+        } else if (desc[1] == 5 && current && !current->endpoint && (desc[2] & 0x80) && (desc[3] & 3) == 3) {
+            current->endpoint = desc[2] & 0x0f;
+            current->max_packet = (desc[4] | desc[5] << 8) & 0x7ff;
+            current->interval = desc[6];
+        }
+    }
+    return count;
+}
+
+static void add_hid(struct device *dev, const struct interface_info *info)
+{
+    struct hid *hid = &hids[hid_count++];
+    *hid = (struct hid){ .hc = dev->hc, .slot = dev->slot, .dci = info->endpoint * 2 + 1, .kind = info->kind,
+                         .port = dev->port, .interface = info->number };
+    ring_init(&hid->ring);
+    void *virt;
+    hid->buffer_phys = alloc_page(&virt);
+    hid->buffer = virt;
+    hid->length = info->max_packet < 64 ? info->max_packet : 64;
+    uint32_t *ep = context(dev->hc, dev->input, hid->dci + 1);
+    memset(ep, 0, (size_t)dev->hc->context_size);
+    ep[0] = (uint32_t)xhci_interval(dev->speed, info->interval) << 16;
+    ep[1] = 3u << 1 | 7u << 3 | (uint32_t)info->max_packet << 16;
+    ep[2] = (uint32_t)hid->ring.phys | 1;
+    ep[3] = (uint32_t)(hid->ring.phys >> 32);
+    ep[4] = 8 | (uint32_t)info->max_packet << 16;
+}
+
+static bool configure_hids(struct device *dev, struct interface_info *interfaces, int count, int config_value)
+{
+    struct xhci *hc = dev->hc;
+    uint32_t *control = context(hc, dev->input, 0);
+    control[0] = 0;
+    control[1] = 1;
+    int first = hid_count;
+    int last_dci = 1;
+    for (int i = 0; i < count && hid_count < MAX_HID; i++) {
+        if (!interfaces[i].endpoint)
+            continue;
+        add_hid(dev, &interfaces[i]);
+        int dci = interfaces[i].endpoint * 2 + 1;
+        control[1] |= 1u << dci;
+        if (dci > last_dci)
+            last_dci = dci;
+    }
+    uint32_t *slot = context(hc, dev->input, 1);
+    slot[0] = (slot[0] & ~(0x1fu << 27)) | (uint32_t)last_dci << 27;
+    if (run_command(hc, dev->input_phys, TRB_CONFIGURE_ENDPOINT << 10 | (uint32_t)dev->slot << 24) < 0 ||
+        !control_transfer(dev, 0x00, 9, (uint16_t)config_value, 0, 0)) {
+        hid_count = first;
+        return false;
+    }
+    for (int i = first; i < hid_count; i++) {
+        control_transfer(dev, 0x21, 0x0b, 0, (uint16_t)hids[i].interface, 0);
+        control_transfer(dev, 0x21, 0x0a, 0, (uint16_t)hids[i].interface, 0);
+        hid_queue(&hids[i]);
+        device_add("usb port %d: %s", dev->port, hids[i].kind == HID_KEYBOARD ? "keyboard" : "mouse");
+        kprintf("usb: %s on port %d\n", hids[i].kind == HID_KEYBOARD ? "keyboard" : "mouse", dev->port);
+    }
+    return true;
+}
+
+static void setup_device(struct device *dev)
+{
+    if (!address_device(dev) || !control_transfer(dev, 0x80, 6, 0x0100, 0, 8))
+        return;
+    fix_packet_size(dev);
+    if (!control_transfer(dev, 0x80, 6, 0x0100, 0, 18))
+        return;
+    int vendor = dev->data[8] | dev->data[9] << 8;
+    int product = dev->data[10] | dev->data[11] << 8;
+    int device_class = dev->data[4];
+    if (!control_transfer(dev, 0x80, 6, 0x0200, 0, 9))
+        return;
+    int total = dev->data[2] | dev->data[3] << 8;
+    if (total > PAGE_SIZE)
+        total = PAGE_SIZE;
+    if (!control_transfer(dev, 0x80, 6, 0x0200, 0, (uint16_t)total))
+        return;
+    struct interface_info interfaces[4];
+    int count = parse_interfaces(dev->data, total, interfaces, 4);
+    if (count && configure_hids(dev, interfaces, count, dev->data[5]))
+        return;
+    device_add("usb port %d: %x:%x %s", dev->port, vendor, product,
+               device_class == 9 ? "hub, not supported yet" : "no driver");
+}
+
+static uint32_t port_offset(int port)
+{
+    return 0x400 + (uint32_t)(port - 1) * 0x10;
+}
+
+static void clear_changes(struct xhci *hc, int port)
+{
+    uint32_t status = read32(hc->op, port_offset(port));
+    write32(hc->op, port_offset(port), (status & ~PORT_PED & ~PORT_CHANGES) | (status & PORT_CHANGES));
+}
+
+static bool reset_port(struct xhci *hc, int port)
+{
+    uint32_t offset = port_offset(port);
+    uint32_t status = read32(hc->op, offset);
+    if (status & PORT_PED)
+        return true;
+    write32(hc->op, offset, (status & ~(PORT_PED | PORT_CHANGES)) | PORT_PR);
+    for (int i = 0; i < 500 && !(read32(hc->op, offset) & PORT_PRC); i++)
+        delay_ms(1);
+    clear_changes(hc, port);
+    delay_ms(10);
+    return read32(hc->op, offset) & PORT_PED;
+}
+
+static void probe_port(struct xhci *hc, int port)
+{
+    uint32_t offset = port_offset(port);
+    uint32_t status = read32(hc->op, offset);
+    clear_changes(hc, port);
+    if (!(status & PORT_CCS) || !reset_port(hc, port))
+        return;
+    struct device dev = { .hc = hc, .port = port, .speed = (int)((read32(hc->op, offset) >> 10) & 0xf) };
+    dev.slot = run_command(hc, 0, TRB_ENABLE_SLOT << 10);
+    if (dev.slot <= 0 || dev.slot > hc->slots)
+        return;
+    setup_device(&dev);
+}
+
+static void take_ownership(struct xhci *hc)
+{
+    uint32_t offset = (read32(hc->cap, 0x10) >> 16) * 4;
+    while (offset) {
+        uint32_t value = read32(hc->cap, offset);
+        if ((value & 0xff) == 1) {
+            write32(hc->cap, offset, value | 1u << 24);
+            for (int i = 0; i < 1000 && (read32(hc->cap, offset) & 1u << 16); i++)
+                delay_ms(1);
+            write32(hc->cap, offset + 4, 0xe0000000u);
+            return;
+        }
+        uint32_t next = (value >> 8) & 0xff;
+        offset = next ? offset + next * 4 : 0;
+    }
+}
+
+static bool reset_controller(struct xhci *hc)
+{
+    write32(hc->op, 0, read32(hc->op, 0) & ~1u);
+    for (int i = 0; i < 100 && !(read32(hc->op, 4) & 1); i++)
+        delay_ms(1);
+    write32(hc->op, 0, 2);
+    for (int i = 0; i < 1000 && (read32(hc->op, 0) & 2 || read32(hc->op, 4) & (1u << 11)); i++)
+        delay_ms(1);
+    return !(read32(hc->op, 0) & 2) && !(read32(hc->op, 4) & (1u << 11));
+}
+
+static void setup_scratchpad(struct xhci *hc)
+{
+    uint32_t params = read32(hc->cap, 0x08);
+    int count = (int)(((params >> 21) & 0x1f) << 5 | ((params >> 27) & 0x1f));
+    if (!count)
+        return;
+    void *virt;
+    uint64_t array = alloc_page(&virt);
+    uint64_t *entries = virt;
+    for (int i = 0; i < count && i < 512; i++)
+        entries[i] = alloc_page(&virt);
+    hc->dcbaa[0] = array;
+}
+
+static void setup_rings(struct xhci *hc)
+{
+    void *virt;
+    uint64_t dcbaa = alloc_page(&virt);
+    hc->dcbaa = virt;
+    setup_scratchpad(hc);
+    write32(hc->op, 0x38, (uint32_t)hc->slots);
+    write64(hc->op, 0x30, dcbaa);
+    ring_init(&hc->commands);
+    write64(hc->op, 0x18, hc->commands.phys | 1);
+    hc->events_phys = alloc_page(&virt);
+    hc->events = virt;
+    hc->event_cycle = 1;
+    uint64_t table = alloc_page(&virt);
+    uint64_t *segments = virt;
+    segments[0] = hc->events_phys;
+    segments[1] = EVENT_TRBS;
+    write32(hc->runtime, 0x28, 1);
+    write64(hc->runtime, 0x38, hc->events_phys);
+    write64(hc->runtime, 0x30, table);
+    write32(hc->op, 0, 1);
+    for (int i = 0; i < 100 && (read32(hc->op, 4) & 1); i++)
+        delay_ms(1);
+}
+
+static void power_ports(struct xhci *hc)
+{
+    bool waited = false;
+    for (int port = 1; port <= hc->ports; port++) {
+        uint32_t status = read32(hc->op, port_offset(port));
+        if (status & PORT_PP)
+            continue;
+        write32(hc->op, port_offset(port), (status & ~PORT_PED & ~PORT_CHANGES) | PORT_PP);
+        waited = true;
+    }
+    delay_ms(waited ? 100 : 20);
+}
+
+static void init_controller(struct pci_device *pci)
+{
+    struct xhci *hc = &controllers[controller_count];
+    hc->cap = pci_map_bar(pci, 0, 0x10000);
+    hc->op = hc->cap + (read32(hc->cap, 0) & 0xff);
+    hc->runtime = hc->cap + (read32(hc->cap, 0x18) & ~0x1fu);
+    hc->doorbells = (volatile uint32_t *)(hc->cap + (read32(hc->cap, 0x14) & ~0x3u));
+    uint32_t params = read32(hc->cap, 0x04);
+    hc->slots = params & 0xff;
+    hc->ports = (int)(params >> 24);
+    hc->context_size = read32(hc->cap, 0x10) & 4 ? 64 : 32;
+    if (hc->slots > 64)
+        hc->slots = 64;
+    take_ownership(hc);
+    if (!reset_controller(hc)) {
+        kprintf("usb: controller %x:%x did not reset\n", pci->vendor, pci->device);
+        return;
+    }
+    controller_count++;
+    setup_rings(hc);
+    power_ports(hc);
+    kprintf("usb: xhci %x:%x with %d ports\n", pci->vendor, pci->device, hc->ports);
+    for (int port = 1; port <= hc->ports; port++)
+        probe_port(hc, port);
+    hc->pending_ports = 0;
+}
+
+void usb_init(void)
+{
+    for (int i = 0; i < MAX_CONTROLLERS; i++) {
+        struct pci_device *pci = pci_find_class(0x0c, 0x03, 0x30, i);
+        if (!pci)
+            break;
+        init_controller(pci);
+    }
+    if (!controller_count)
+        kprintf("usb: no xhci controller\n");
+}
+
+static void repeat_keys(void)
+{
+    if (!repeat_key || timer_ticks() < repeat_at)
+        return;
+    input_push((struct flint_event){ .type = EVENT_KEY, .key = repeat_key });
+    repeat_at = timer_ticks() + TIMER_HZ / 30;
+}
+
+static void forget_port(struct xhci *hc, int port)
+{
+    int slot = 0;
+    int kept = 0;
+    for (int i = 0; i < hid_count; i++) {
+        if (hids[i].hc == hc && hids[i].port == port) {
+            slot = hids[i].slot;
+            device_remove("usb port %d: %s", port, hids[i].kind == HID_KEYBOARD ? "keyboard" : "mouse");
+        } else
+            hids[kept++] = hids[i];
+    }
+    hid_count = kept;
+    if (slot) {
+        run_command(hc, 0, TRB_DISABLE_SLOT << 10 | (uint32_t)slot << 24);
+        hc->dcbaa[slot] = 0;
+        kprintf("usb: device on port %d removed\n", port);
+    }
+}
+
+void usb_poll(void)
+{
+    for (int c = 0; c < controller_count; c++) {
+        struct xhci *hc = &controllers[c];
+        struct trb event;
+        while (next_event(hc, &event))
+            dispatch_event(hc, &event);
+        while (hc->pending_ports) {
+            int port = __builtin_ctzll(hc->pending_ports);
+            hc->pending_ports &= ~(1ULL << port);
+            if (port < 1 || port > hc->ports)
+                continue;
+            uint32_t status = read32(hc->op, port_offset(port));
+            if (!(status & PORT_CSC)) {
+                clear_changes(hc, port);
+                continue;
+            }
+            forget_port(hc, port);
+            if (status & PORT_CCS)
+                probe_port(hc, port);
+            else
+                clear_changes(hc, port);
+        }
+    }
+    repeat_keys();
+}

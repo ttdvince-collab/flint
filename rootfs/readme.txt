@@ -8,9 +8,12 @@ try these in the terminal:
   fetch          system info with the flint logo
   browser        open the web browser
   web en.wikipedia.org/wiki/Linux   load a page over https into the terminal
-  net            show the address dhcp gave this machine
+  net            show the network card and the address dhcp gave it
+  lsdev          list pci and usb devices flint found
   hello          a background program that prints every half second
   ls             list files
   write note.txt anything you like
   cat note.txt
   ps             list processes
+  reboot         restart the machine
+  shutdown       power the machine off

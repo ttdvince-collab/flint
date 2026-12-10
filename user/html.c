@@ -1,12 +1,20 @@
 #include "html.h"
-#include "url.h"
 
 #define WORD_MAX 256
 #define LIST_DEPTH 8
+#define MAX_IMAGES 80
+#define MIN_IMAGE 16
+#define MAX_IMAGE_HEIGHT 1600
+#define ELEMENT_DEPTH 64
 
 struct builder {
     struct page *page;
     const char *base;
+    const struct page_context *context;
+    struct css local_css;
+    struct css_element elements[ELEMENT_DEPTH];
+    int depth;
+    int form;
     int column;
     int indent;
     bool space_pending;
@@ -63,7 +71,7 @@ static void push_line(struct builder *b)
     struct page *page = b->page;
     if (!grow((void **)&page->lines, &page->line_capacity, page->line_count + 1, sizeof(struct line)))
         return;
-    page->lines[page->line_count++] = (struct line){ page->run_count, 0 };
+    page->lines[page->line_count++] = (struct line){ page->run_count, 0, -1, 0 };
     b->column = b->indent;
     b->space_pending = false;
 }
@@ -80,7 +88,8 @@ static void paragraph_break(struct builder *b)
 {
     break_line(b);
     struct page *page = b->page;
-    if (page->line_count >= 2 && page->lines[page->line_count - 2].run_count)
+    const struct line *previous = page->line_count >= 2 ? &page->lines[page->line_count - 2] : 0;
+    if (previous && (previous->run_count || previous->image >= 0))
         push_line(b);
 }
 
@@ -98,7 +107,7 @@ static int current_style(struct builder *b)
     return style;
 }
 
-static void append_run(struct builder *b, const char *text, int length, int style, int link)
+static void append_run(struct builder *b, const char *text, int length, int style, int link, int field)
 {
     struct page *page = b->page;
     struct line *line = current_line(page);
@@ -106,13 +115,13 @@ static void append_run(struct builder *b, const char *text, int length, int styl
     int offset = add_text(page, text, length);
     if (offset < 0)
         return;
-    if (last && last->style == style && last->link == link && last->text + last->length == offset &&
-        last->column + last->length == b->column) {
+    if (last && field < 0 && last->field < 0 && last->style == style && last->link == link &&
+        last->text + last->length == offset && last->column + last->length == b->column) {
         last->length += length;
     } else {
         if (!grow((void **)&page->runs, &page->run_capacity, page->run_count + 1, sizeof(struct run)))
             return;
-        page->runs[page->run_count++] = (struct run){ offset, length, b->column, style, link };
+        page->runs[page->run_count++] = (struct run){ offset, length, b->column, style, link, field };
         line->run_count++;
     }
     b->column += length;
@@ -125,7 +134,7 @@ static void place_bullet(struct builder *b)
         push_line(b);
     int length = (int)strlen(b->bullet);
     b->column = b->indent > length ? b->indent - length - 1 : 0;
-    append_run(b, b->bullet, length, STYLE_QUIET, -1);
+    append_run(b, b->bullet, length, STYLE_QUIET, -1, -1);
     if (b->column < b->indent)
         b->column = b->indent;
     b->space_pending = b->column > b->indent;
@@ -145,13 +154,13 @@ static void place_word(struct builder *b, const char *word, int length, int styl
         if (space) {
             struct line *line = current_line(b->page);
             struct run *last = line->run_count ? &b->page->runs[b->page->run_count - 1] : 0;
-            bool joined = last && last->link == b->link && last->style == style;
-            append_run(b, " ", 1, joined ? style : 0, joined ? b->link : -1);
+            bool joined = last && last->link == b->link && last->style == style && last->field < 0;
+            append_run(b, " ", 1, joined ? style : 0, joined ? b->link : -1, -1);
         }
         b->space_pending = false;
         int room = columns - b->column;
         int chunk = length < room ? length : (room > 0 ? room : 1);
-        append_run(b, word, chunk, style, b->link);
+        append_run(b, word, chunk, style, b->link, -1);
         word += chunk;
         length -= chunk;
         if (length)
@@ -445,6 +454,412 @@ static void update_indent(struct builder *b)
         b->column = b->indent;
 }
 
+static bool contains(const char *text, const char *needle)
+{
+    size_t length = strlen(needle);
+    for (; *text; text++)
+        if (!strncmp(text, needle, length))
+            return true;
+    return false;
+}
+
+static void lowercase(char *text)
+{
+    for (; *text; text++)
+        *text = lower(*text);
+}
+
+static void *grow_item(void **array, int *count, int *capacity, size_t item)
+{
+    if (!grow(array, capacity, *count + 1, item))
+        return 0;
+    void *slot = (char *)*array + (size_t)(*count)++ * item;
+    memset(slot, 0, item);
+    return slot;
+}
+
+static int number_attribute(const char *tag, const char *end, const char *name)
+{
+    char value[16];
+    if (!attribute(tag, end, name, value, sizeof(value)))
+        return 0;
+    int number = 0;
+    const char *c = value;
+    while (*c >= '0' && *c <= '9')
+        number = number * 10 + (*c++ - '0');
+    return !*c || !strcmp(c, "px") ? number : 0;
+}
+
+static const char *closing_tag(const char *cursor, const char *name)
+{
+    size_t length = strlen(name);
+    for (; *cursor; cursor++) {
+        if (cursor[0] != '<' || cursor[1] != '/')
+            continue;
+        size_t i = 0;
+        while (i < length && lower(cursor[2 + i]) == name[i])
+            i++;
+        if (i == length)
+            return cursor;
+    }
+    return cursor;
+}
+
+static const char *element_text(const char *cursor, const char *name, char *out, size_t size)
+{
+    const char *close = closing_tag(cursor, name);
+    size_t used = 0;
+    bool space = false;
+    while (cursor < close) {
+        if (*cursor == '<') {
+            while (cursor < close && *cursor != '>')
+                cursor++;
+            cursor += cursor < close;
+            space = used > 0;
+            continue;
+        }
+        uint32_t code = *cursor == '&' ? decode_entity(&cursor) : (unsigned char)*cursor >= 0x80 ? decode_utf8(&cursor)
+                                                                                                    : (uint32_t)*cursor++;
+        if (code == ' ' || code == '\n' || code == '\t' || code == '\r' || code == 0xa0) {
+            space = used > 0;
+            continue;
+        }
+        const char *text = ascii_for(code);
+        if (space && used + 1 < size)
+            out[used++] = ' ';
+        space = false;
+        while (*text && used + 1 < size)
+            out[used++] = *text++;
+    }
+    out[used] = 0;
+    return skip_element(close, name);
+}
+
+static void text_before_tag(const char *cursor, char *out, size_t size)
+{
+    size_t used = 0;
+    while (*cursor && *cursor != '<' && used + 1 < size) {
+        uint32_t code = *cursor == '&' ? decode_entity(&cursor) : (unsigned char)*cursor >= 0x80 ? decode_utf8(&cursor)
+                                                                                                    : (uint32_t)*cursor++;
+        if ((code == ' ' || code == '\n' || code == '\t' || code == '\r') && (!used || out[used - 1] == ' '))
+            continue;
+        const char *text = code == '\n' || code == '\t' || code == '\r' ? " " : ascii_for(code);
+        while (*text && used + 1 < size)
+            out[used++] = *text++;
+    }
+    while (used && out[used - 1] == ' ')
+        used--;
+    out[used] = 0;
+}
+
+static void place_field(struct builder *b, const char *text, int length, int style, int field)
+{
+    int columns = b->page->columns;
+    if (b->bullet_pending)
+        place_bullet(b);
+    if (length > columns - b->indent)
+        length = columns - b->indent;
+    bool space = b->space_pending && b->column > b->indent;
+    if (b->column + length + (space ? 1 : 0) > columns && b->column > b->indent) {
+        push_line(b);
+        space = false;
+    }
+    if (space)
+        append_run(b, " ", 1, 0, -1, -1);
+    append_run(b, text, length, style, -1, field);
+    b->space_pending = true;
+}
+
+static void place_label(struct builder *b, const char *label, int style, int field)
+{
+    char text[80];
+    format(text, sizeof(text), "[%s]", label);
+    place_field(b, text, (int)strlen(text), style, field);
+}
+
+static struct field *add_field(struct builder *b, int type, const char *tag, const char *end)
+{
+    struct page *page = b->page;
+    struct field *field = grow_item((void **)&page->fields, &page->field_count, &page->field_capacity,
+                                    sizeof(struct field));
+    if (!field)
+        return 0;
+    field->form = b->form;
+    field->type = type;
+    attribute(tag, end, "name", field->name, sizeof(field->name));
+    attribute(tag, end, "value", field->value, sizeof(field->value));
+    return field;
+}
+
+static void add_text_field(struct builder *b, int type, const char *tag, const char *end, const char *initial)
+{
+    struct field *field = add_field(b, type, tag, end);
+    if (!field)
+        return;
+    if (initial)
+        str_copy(field->value, initial, sizeof(field->value));
+    if (!attribute(tag, end, "placeholder", field->placeholder, sizeof(field->placeholder)))
+        attribute(tag, end, "aria-label", field->placeholder, sizeof(field->placeholder));
+    int size = number_attribute(tag, end, "size");
+    int width = size ? size + 2 : 30;
+    width = width < 10 ? 10 : width > 60 ? 60 : width;
+    char blank[64];
+    memset(blank, ' ', (size_t)width);
+    place_field(b, blank, width, STYLE_FIELD, b->page->field_count - 1);
+}
+
+static void add_input(struct builder *b, const char *tag, const char *end)
+{
+    char type[16] = "text";
+    attribute(tag, end, "type", type, sizeof(type));
+    lowercase(type);
+    if (!strcmp(type, "hidden")) {
+        add_field(b, FIELD_HIDDEN, tag, end);
+    } else if (!strcmp(type, "submit") || !strcmp(type, "image")) {
+        struct field *field = add_field(b, FIELD_SUBMIT, tag, end);
+        if (field)
+            place_label(b, field->value[0] ? field->value : "Submit", STYLE_BUTTON, b->page->field_count - 1);
+    } else if (!strcmp(type, "checkbox") || !strcmp(type, "radio")) {
+        char role[16] = "";
+        attribute(tag, end, "role", role, sizeof(role));
+        if (!strcmp(role, "button"))
+            return;
+        struct field *field = add_field(b, type[0] == 'c' ? FIELD_CHECKBOX : FIELD_RADIO, tag, end);
+        if (!field)
+            return;
+        char unused[4];
+        field->checked = attribute(tag, end, "checked", unused, sizeof(unused));
+        if (!field->value[0])
+            str_copy(field->value, "on", sizeof(field->value));
+        place_field(b, "[ ]", 3, STYLE_CHECK, b->page->field_count - 1);
+    } else if (strcmp(type, "button") && strcmp(type, "reset") && strcmp(type, "file") && strcmp(type, "color") &&
+               strcmp(type, "range")) {
+        add_text_field(b, !strcmp(type, "password") ? FIELD_PASSWORD : FIELD_TEXT, tag, end, 0);
+    }
+}
+
+static const char *add_textarea(struct builder *b, const char *tag, const char *end, const char *content)
+{
+    char text[FIELD_VALUE_MAX];
+    const char *next = element_text(content, "textarea", text, sizeof(text));
+    add_text_field(b, FIELD_TEXT, tag, end, text);
+    return next;
+}
+
+static const char *add_button(struct builder *b, const char *tag, const char *end, const char *content)
+{
+    char label[64];
+    const char *next = element_text(content, "button", label, sizeof(label));
+    char type[16] = "submit";
+    attribute(tag, end, "type", type, sizeof(type));
+    lowercase(type);
+    if (strcmp(type, "submit") || b->form < 0)
+        return next;
+    if (!label[0] && !attribute(tag, end, "aria-label", label, sizeof(label)))
+        str_copy(label, "Submit", sizeof(label));
+    if (add_field(b, FIELD_SUBMIT, tag, end))
+        place_label(b, label, STYLE_BUTTON, b->page->field_count - 1);
+    return next;
+}
+
+static const char *add_select(struct builder *b, const char *tag, const char *end, const char *content)
+{
+    const char *close = closing_tag(content, "select");
+    char label[64] = "";
+    char value[FIELD_VALUE_MAX] = "";
+    bool chosen = false;
+    for (const char *p = content; p < close; p++) {
+        if (*p != '<' || strncmp(p + 1, "option", 6))
+            continue;
+        const char *option_end = p + 7;
+        while (option_end < close && *option_end != '>')
+            option_end++;
+        char unused[4];
+        bool selected = attribute(p + 7, option_end, "selected", unused, sizeof(unused));
+        if (chosen && !selected)
+            continue;
+        char text[64];
+        text_before_tag(option_end + 1, text, sizeof(text));
+        str_copy(label, text, sizeof(label));
+        if (!attribute(p + 7, option_end, "value", value, sizeof(value)))
+            str_copy(value, text, sizeof(value));
+        if (selected)
+            break;
+        chosen = true;
+    }
+    struct field *field = add_field(b, FIELD_SELECT, tag, end);
+    if (field) {
+        str_copy(field->value, value, sizeof(field->value));
+        char shown[64];
+        format(shown, sizeof(shown), "%s v", label);
+        place_label(b, shown, STYLE_QUIET, b->page->field_count - 1);
+    }
+    return skip_element(content, "select");
+}
+
+static void open_form(struct builder *b, const char *tag, const char *end)
+{
+    struct page *page = b->page;
+    struct form *form = grow_item((void **)&page->forms, &page->form_count, &page->form_capacity, sizeof(struct form));
+    if (!form)
+        return;
+    char action[URL_MAX] = "";
+    char method[8] = "";
+    attribute(tag, end, "action", action, sizeof(action));
+    url_resolve(b->base, action, form->action, sizeof(form->action));
+    attribute(tag, end, "method", method, sizeof(method));
+    lowercase(method);
+    form->post = !strcmp(method, "post");
+    b->form = page->form_count - 1;
+}
+
+static void place_image(struct builder *b, int index, int height)
+{
+    flush_word(b);
+    break_line(b);
+    int rows = (height + PAGE_LINE_HEIGHT - 1) / PAGE_LINE_HEIGHT;
+    for (int row = 0; row < rows; row++) {
+        struct line *line = current_line(b->page);
+        line->image = index;
+        line->image_row = row;
+        push_line(b);
+    }
+}
+
+static bool image_size(struct builder *b, const char *url, int *width, int *height)
+{
+    int natural_width, natural_height;
+    int state = b->context && b->context->image_size
+                    ? b->context->image_size(b->context->image_context, url, &natural_width, &natural_height)
+                    : 0;
+    if (state < 0) {
+        *width = 0;
+        *height = 0;
+        return false;
+    }
+    if (state == 0)
+        return *width && *height;
+    if (*width && !*height)
+        *height = natural_height * *width / (natural_width ? natural_width : 1);
+    else if (*height && !*width)
+        *width = natural_width * *height / (natural_height ? natural_height : 1);
+    else if (!*width && !*height) {
+        *width = natural_width;
+        *height = natural_height;
+    }
+    return true;
+}
+
+static void add_image(struct builder *b, const char *tag, const char *end)
+{
+    struct page *page = b->page;
+    char src[URL_MAX] = "";
+    char alt[128] = "";
+    attribute(tag, end, "alt", alt, sizeof(alt));
+    if (!attribute(tag, end, "src", src, sizeof(src)) || !src[0] || !strncmp(src, "data:", 5))
+        attribute(tag, end, "data-src", src, sizeof(src));
+    int width = number_attribute(tag, end, "width");
+    int height = number_attribute(tag, end, "height");
+    bool tiny = (width && width < MIN_IMAGE) || (height && height < MIN_IMAGE);
+    if (src[0] && strncmp(src, "data:", 5) && !tiny && page->image_count < MAX_IMAGES) {
+        struct image_ref *ref = grow_item((void **)&page->images, &page->image_count, &page->image_capacity,
+                                          sizeof(struct image_ref));
+        if (!ref)
+            return;
+        url_resolve(b->base, src, ref->url, sizeof(ref->url));
+        ref->link = b->link;
+        bool known = image_size(b, ref->url, &width, &height);
+        int max = (page->columns - b->indent) * PAGE_CHAR_WIDTH;
+        if (known && width > max) {
+            height = height * max / width;
+            width = max;
+        }
+        if (known && height > MAX_IMAGE_HEIGHT) {
+            width = width * MAX_IMAGE_HEIGHT / height;
+            height = MAX_IMAGE_HEIGHT;
+        }
+        if (known && width >= MIN_IMAGE && height >= MIN_IMAGE) {
+            ref->column = b->indent;
+            ref->width = width;
+            ref->height = height;
+            place_image(b, page->image_count - 1, height);
+            return;
+        }
+        if (known)
+            return;
+    }
+    if (alt[0]) {
+        flush_word(b);
+        char label[sizeof(alt) + 4];
+        format(label, sizeof(label), "[%s]", alt);
+        b->space_pending = true;
+        place_word(b, label, (int)strlen(label), STYLE_QUIET);
+        b->space_pending = true;
+    }
+}
+
+static void add_stylesheet(struct builder *b, const char *tag, const char *end)
+{
+    struct page *page = b->page;
+    char rel[64] = "";
+    char media[64] = "";
+    char href[URL_MAX];
+    if (page->stylesheet_count == 4 || !attribute(tag, end, "rel", rel, sizeof(rel)) ||
+        !attribute(tag, end, "href", href, sizeof(href)) || !href[0])
+        return;
+    lowercase(rel);
+    attribute(tag, end, "media", media, sizeof(media));
+    lowercase(media);
+    if (!contains(rel, "stylesheet") || contains(rel, "alternate"))
+        return;
+    if (contains(media, "print") && !contains(media, "screen") && !contains(media, "all"))
+        return;
+    url_resolve(b->base, href, page->stylesheets[page->stylesheet_count++], URL_MAX);
+}
+
+static bool implicitly_closes(const char *open, const char *name)
+{
+    if (!strcmp(open, name))
+        return NAME_IS(name, "p", "li", "tr", "td", "th", "option", "dt", "dd");
+    return NAME_IS(name, "td", "th") && NAME_IS(open, "td", "th");
+}
+
+static struct css_element *describe_element(struct builder *b, const char *name, const char *tag, const char *end)
+{
+    while (b->depth && implicitly_closes(b->elements[b->depth - 1].tag, name))
+        b->depth--;
+    int slot = b->depth < ELEMENT_DEPTH ? b->depth : ELEMENT_DEPTH - 1;
+    struct css_element *element = &b->elements[slot];
+    str_copy(element->tag, name, sizeof(element->tag));
+    element->id[0] = 0;
+    element->classes[0] = 0;
+    attribute(tag, end, "id", element->id, sizeof(element->id));
+    attribute(tag, end, "class", element->classes, sizeof(element->classes));
+    return element;
+}
+
+static void close_element(struct builder *b, const char *name)
+{
+    for (int i = b->depth - 1; i >= 0; i--) {
+        if (!strcmp(b->elements[i].tag, name)) {
+            b->depth = i;
+            return;
+        }
+    }
+}
+
+static bool css_hidden(struct builder *b, const char *name, const char *tag, const char *end, bool void_element)
+{
+    describe_element(b, name, tag, end);
+    int depth = b->depth < ELEMENT_DEPTH ? b->depth + 1 : ELEMENT_DEPTH;
+    const struct css *external = b->context->css;
+    bool hidden = !b->context->ignore_styles &&
+                  (css_hides(external, b->elements, depth) || css_hides(&b->local_css, b->elements, depth));
+    if (!hidden && !void_element && b->depth < ELEMENT_DEPTH)
+        b->depth++;
+    return hidden;
+}
+
 static void handle_open(struct builder *b, const char *name, const char *tag, const char *end)
 {
     char value[URL_MAX];
@@ -483,14 +898,11 @@ static void handle_open(struct builder *b, const char *name, const char *tag, co
     } else if (NAME_IS(name, "td", "th")) {
         b->space_pending = true;
     } else if (!strcmp(name, "img")) {
-        if (attribute(tag, end, "alt", value, sizeof(value)) && value[0]) {
-            flush_word(b);
-            char label[URL_MAX + 4];
-            format(label, sizeof(label), "[%s]", value);
-            b->space_pending = true;
-            place_word(b, label, (int)strlen(label), STYLE_QUIET);
-            b->space_pending = true;
-        }
+        add_image(b, tag, end);
+    } else if (!strcmp(name, "form")) {
+        open_form(b, tag, end);
+    } else if (!strcmp(name, "link")) {
+        add_stylesheet(b, tag, end);
     } else if (!strcmp(name, "hr")) {
         char rule[81];
         int width = b->page->columns - b->indent < 80 ? b->page->columns - b->indent : 80;
@@ -498,14 +910,7 @@ static void handle_open(struct builder *b, const char *name, const char *tag, co
         place_word(b, rule, width, STYLE_QUIET);
         paragraph_break(b);
     } else if (!strcmp(name, "input")) {
-        char type[16];
-        if (attribute(tag, end, "type", type, sizeof(type)) && (!strcmp(type, "submit") || !strcmp(type, "button")) &&
-            attribute(tag, end, "value", value, sizeof(value))) {
-            char label[URL_MAX + 4];
-            format(label, sizeof(label), "[%s]", value);
-            b->space_pending = true;
-            place_word(b, label, (int)strlen(label), STYLE_QUIET);
-        }
+        add_input(b, tag, end);
     }
 }
 
@@ -523,6 +928,8 @@ static void handle_close(struct builder *b, const char *name)
     flush_word(b);
     if (!strcmp(name, "a"))
         b->link = -1;
+    else if (!strcmp(name, "form"))
+        b->form = -1;
     else if (NAME_IS(name, "b", "strong", "th", "dt") && b->bold)
         b->bold--;
     else if (NAME_IS(name, "code", "kbd", "samp", "tt") && b->code)
@@ -541,29 +948,6 @@ static void handle_close(struct builder *b, const char *name)
     else if (NAME_IS(name, "div", "tr", "li", "dd", "header", "footer", "nav", "main", "aside", "form",
                      "figcaption", "caption", "details", "summary", "center", "title"))
         break_line(b);
-}
-
-static const char *read_title(struct builder *b, const char *cursor)
-{
-    size_t used = 0;
-    char *title = b->page->title;
-    bool space = false;
-    while (*cursor && strncmp(cursor, "</", 2)) {
-        uint32_t code = *cursor == '&' ? decode_entity(&cursor) : (unsigned char)*cursor >= 0x80 ? decode_utf8(&cursor)
-                                                                                                    : (uint32_t)*cursor++;
-        if (code == ' ' || code == '\n' || code == '\t' || code == '\r' || code == 0xa0) {
-            space = used > 0;
-            continue;
-        }
-        const char *text = ascii_for(code);
-        if (space && used + 1 < sizeof(b->page->title))
-            title[used++] = ' ';
-        space = false;
-        while (*text && used + 1 < sizeof(b->page->title))
-            title[used++] = *text++;
-    }
-    title[used] = 0;
-    return skip_element(cursor, "title");
 }
 
 static bool hidden(const char *tag, const char *end)
@@ -615,20 +999,35 @@ static const char *handle_tag(struct builder *b, const char *cursor)
     if (!length)
         return next;
     if (closing) {
+        close_element(b, name);
         handle_close(b, name);
         return next;
     }
     if (!strcmp(name, "title"))
-        return read_title(b, next);
+        return element_text(next, "title", b->page->title, sizeof(b->page->title));
+    if (!strcmp(name, "style")) {
+        const char *close = closing_tag(next, "style");
+        css_parse(&b->local_css, next, (size_t)(close - next));
+        return skip_element(next, "style");
+    }
     bool void_element = NAME_IS(name, "img", "br", "hr", "input", "meta", "link", "area", "base", "col", "wbr",
                                 "source", "embed", "param", "track");
     char language[16];
     bool other_language = !strcmp(name, "a") && attribute(p, end, "hreflang", language, sizeof(language));
-    if (NAME_IS(name, "script", "style", "svg", "template", "select", "iframe", "object", "noembed", "math",
-                "button", "textarea") ||
-        other_language || (!void_element && hidden(p, end)))
+    if (NAME_IS(name, "script", "svg", "template", "iframe", "object", "noembed", "math") || other_language ||
+        (!void_element && hidden(p, end)))
         return skip_element(next, name);
+    bool consumed = NAME_IS(name, "textarea", "button", "select");
+    bool self_closing = end > p && end[-1] == '/';
+    if (css_hidden(b, name, p, end, void_element || consumed || self_closing))
+        return void_element ? next : skip_element(next, name);
     flush_word(b);
+    if (!strcmp(name, "textarea"))
+        return add_textarea(b, p, end, next);
+    if (!strcmp(name, "button"))
+        return add_button(b, p, end, next);
+    if (!strcmp(name, "select"))
+        return add_select(b, p, end, next);
     handle_open(b, name, p, end);
     return next;
 }
@@ -644,7 +1043,7 @@ static struct page *new_page(int columns)
         free(page);
         return 0;
     }
-    page->lines[0] = (struct line){ 0, 0 };
+    page->lines[0] = (struct line){ 0, 0, -1, 0 };
     page->line_count = 1;
     return page;
 }
@@ -653,18 +1052,21 @@ static void finish(struct builder *b)
 {
     flush_word(b);
     struct page *page = b->page;
-    while (page->line_count > 1 && !page->lines[page->line_count - 1].run_count)
+    while (page->line_count > 1 && !page->lines[page->line_count - 1].run_count &&
+           page->lines[page->line_count - 1].image < 0)
         page->line_count--;
 }
 
-struct page *page_from_html(const char *html, int columns, const char *base_url)
+struct page *page_from_html(const char *html, int columns, const struct page_context *context)
 {
     struct builder b = { 0 };
     b.page = new_page(columns);
     if (!b.page)
         return 0;
-    b.base = base_url;
+    b.base = context->base_url;
+    b.context = context;
     b.link = -1;
+    b.form = -1;
     const char *cursor = html;
     while (*cursor) {
         if (*cursor == '<' && (cursor[1] == '/' || cursor[1] == '!' || cursor[1] == '?' ||
@@ -679,6 +1081,7 @@ struct page *page_from_html(const char *html, int columns, const char *base_url)
         }
     }
     finish(&b);
+    css_clear(&b.local_css);
     return b.page;
 }
 
@@ -715,5 +1118,8 @@ void page_free(struct page *page)
     free(page->runs);
     free(page->lines);
     free(page->links);
+    free(page->forms);
+    free(page->fields);
+    free(page->images);
     free(page);
 }

@@ -56,6 +56,17 @@ struct __attribute__((packed)) tx_descriptor {
     uint16_t special;
 };
 
+static const uint32_t supported[] = {
+    0x8086100e, 0x8086100f, 0x80861004, 0x8086100c, 0x80861015, 0x80861019, 0x8086101e, 0x80861026,
+    0x8086107c, 0x8086108b, 0x8086108c, 0x8086109a, 0x808610d3, 0x808610f5, 0x808610ea, 0x808610eb,
+    0x808610ef, 0x808610f0, 0x80861502, 0x80861503, 0x8086153a, 0x8086153b, 0x80861559, 0x8086155a,
+    0x808615a0, 0x808615a1, 0x808615a2, 0x808615a3, 0x8086156f, 0x80861570, 0x808615b7, 0x808615b8,
+    0x808615b9, 0x808615bb, 0x808615bc, 0x808615bd, 0x808615be, 0x808615d6, 0x808615d7, 0x808615d8,
+    0x808615e3, 0x80860d4c, 0x80860d4d, 0x80860d4e, 0x80860d4f, 0x80860d53, 0x80860d55, 0x808615fb,
+    0x808615fc, 0x808615f9, 0x808615fa, 0x80861a1c, 0x80861a1d, 0x80861a1e, 0x80861a1f, 0x8086550a,
+    0x8086550b, 0x8086550c, 0x8086550d,
+};
+
 static volatile uint8_t *registers;
 static volatile struct rx_descriptor *rx_ring;
 static volatile struct tx_descriptor *tx_ring;
@@ -120,17 +131,40 @@ static void setup_tx(void)
     reg_write(REG_TIPG, 0x0060200a);
 }
 
-bool e1000_init(uint8_t mac[6])
+static void e1000_send(const void *frame, size_t length)
 {
-    uint8_t bus, slot, func;
-    if (!pci_find(0x8086, 0x100e, &bus, &slot, &func))
+    volatile struct tx_descriptor *descriptor = &tx_ring[tx_next];
+    for (int i = 0; i < 1000000 && !(descriptor->status & STATUS_DONE); i++)
+        ;
+    if (length > PAGE_SIZE)
+        length = PAGE_SIZE;
+    memcpy(tx_buffers[tx_next], frame, length);
+    descriptor->length = (uint16_t)length;
+    descriptor->command = CMD_END_OF_PACKET | CMD_INSERT_FCS | CMD_REPORT_STATUS;
+    descriptor->status = 0;
+    tx_next = (tx_next + 1) % TX_COUNT;
+    reg_write(REG_TDT, tx_next);
+}
+
+static size_t e1000_receive(void *buffer, size_t size)
+{
+    volatile struct rx_descriptor *descriptor = &rx_ring[rx_next];
+    if (!(descriptor->status & STATUS_DONE))
+        return 0;
+    size_t length = descriptor->length < size ? descriptor->length : size;
+    memcpy(buffer, rx_buffers[rx_next], length);
+    descriptor->status = 0;
+    reg_write(REG_RDT, rx_next);
+    rx_next = (rx_next + 1) % RX_COUNT;
+    return length;
+}
+
+bool e1000_init(uint8_t mac[6], struct nic *nic)
+{
+    struct pci_device *dev = pci_find_id(supported, sizeof(supported) / sizeof(supported[0]));
+    if (!dev)
         return false;
-    uint32_t bar = pci_read(bus, slot, func, 0x10);
-    uint64_t phys = bar & ~0xfULL;
-    if ((bar & 6) == 4)
-        phys |= (uint64_t)pci_read(bus, slot, func, 0x14) << 32;
-    pci_write(bus, slot, func, 0x04, (pci_read(bus, slot, func, 0x04) & 0xffff) | 0x6);
-    registers = vmm_map_mmio(phys, 0x20000);
+    registers = pci_map_bar(dev, 0, 0x20000);
     reg_write(REG_IMC, 0xffffffff);
     reg_write(REG_CTRL, reg_read(REG_CTRL) | CTRL_RESET);
     for (int i = 0; i < 1000000 && (reg_read(REG_CTRL) & CTRL_RESET); i++)
@@ -147,33 +181,6 @@ bool e1000_init(uint8_t mac[6])
         reg_write(REG_MTA + i * 4, 0);
     setup_rx();
     setup_tx();
+    *nic = (struct nic){ dev->device == 0x100e ? "intel e1000" : "intel e1000e", e1000_send, e1000_receive };
     return true;
-}
-
-void e1000_send(const void *frame, size_t length)
-{
-    volatile struct tx_descriptor *descriptor = &tx_ring[tx_next];
-    for (int i = 0; i < 1000000 && !(descriptor->status & STATUS_DONE); i++)
-        ;
-    if (length > PAGE_SIZE)
-        length = PAGE_SIZE;
-    memcpy(tx_buffers[tx_next], frame, length);
-    descriptor->length = (uint16_t)length;
-    descriptor->command = CMD_END_OF_PACKET | CMD_INSERT_FCS | CMD_REPORT_STATUS;
-    descriptor->status = 0;
-    tx_next = (tx_next + 1) % TX_COUNT;
-    reg_write(REG_TDT, tx_next);
-}
-
-size_t e1000_receive(void *buffer, size_t size)
-{
-    volatile struct rx_descriptor *descriptor = &rx_ring[rx_next];
-    if (!(descriptor->status & STATUS_DONE))
-        return 0;
-    size_t length = descriptor->length < size ? descriptor->length : size;
-    memcpy(buffer, rx_buffers[rx_next], length);
-    descriptor->status = 0;
-    reg_write(REG_RDT, rx_next);
-    rx_next = (rx_next + 1) % RX_COUNT;
-    return length;
 }

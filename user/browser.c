@@ -1,12 +1,17 @@
+#include "stb.h"
+
 #include "html.h"
 #include "http.h"
 
 #define TOOLBAR_HEIGHT 36
 #define STATUS_HEIGHT 22
-#define LINE_HEIGHT 18
+#define LINE_HEIGHT PAGE_LINE_HEIGHT
 #define MARGIN 14
 #define SCROLLBAR_WIDTH 8
 #define HISTORY_MAX 32
+#define MAX_IMAGES 80
+#define MAX_IMAGE_PIXELS (6 * 1024 * 1024)
+#define RELAYOUT_MS 400
 #define HOME_URL "about:home"
 
 #define COLOR_TEXT 0x1f2937
@@ -18,6 +23,8 @@
 #define COLOR_TOOLBAR 0xe5e7eb
 #define COLOR_BUTTON 0xf9fafb
 #define COLOR_BORDER 0x9ca3af
+#define COLOR_FOCUS 0x2563eb
+#define COLOR_PLACEHOLDER 0xe5e7eb
 
 struct button {
     const char *label;
@@ -25,11 +32,27 @@ struct button {
     int w;
 };
 
+struct image {
+    char url[URL_MAX];
+    uint32_t *pixels;
+    int width;
+    int height;
+    int natural_width;
+    int natural_height;
+    bool failed;
+};
+
 static const char home_page[] =
     "<html><head><title>flint browser</title></head><body>"
     "<h1>flint browser</h1>"
     "<p>A small web browser that runs on the flint kernel. It speaks HTTP and HTTPS with real certificate checks, "
-    "follows redirects and links, and renders pages as text. It does not run JavaScript or load images.</p>"
+    "unpacks gzip, follows redirects and links, shows PNG, JPEG, GIF and BMP images, fills in and submits forms, "
+    "and uses page stylesheets to hide what a site hides. It does not run JavaScript.</p>"
+    "<h2>Search</h2>"
+    "<form action=\"https://en.wikipedia.org/w/index.php\"><input name=\"search\" size=\"40\" "
+    "placeholder=\"Search Wikipedia\"> <input type=\"submit\" value=\"Search\"></form>"
+    "<form action=\"https://html.duckduckgo.com/html/\" method=\"post\"><input name=\"q\" size=\"40\" "
+    "placeholder=\"Search the web with DuckDuckGo\"> <input type=\"submit\" value=\"Search\"></form>"
     "<h2>Try a site</h2><ul>"
     "<li><a href=\"https://en.wikipedia.org/wiki/Linux\">Wikipedia: Linux</a></li>"
     "<li><a href=\"https://news.ycombinator.com/\">Hacker News</a></li>"
@@ -40,17 +63,21 @@ static const char home_page[] =
     "<li><a href=\"http://info.cern.ch/\">info.cern.ch, the first website</a></li>"
     "</ul><h2>Keys</h2><ul>"
     "<li>Click the address bar or press / to type an address, Enter to go.</li>"
+    "<li>Click a text box to type in it, Enter submits, Tab moves to the next box, Escape leaves it.</li>"
     "<li>Arrows, Page Up, Page Down, Home, End, space and the mouse wheel scroll.</li>"
-    "<li>Backspace goes back. Click links to follow them.</li>"
+    "<li>Backspace goes back. Click links and images with links to follow them.</li>"
     "</ul></body></html>";
 
 static struct surface canvas;
 static int window_id;
 static struct page *page;
+static char *source;
+static char page_url[URL_MAX] = HOME_URL;
 static char current_url[URL_MAX] = HOME_URL;
 static char address[URL_MAX];
 static int address_length;
 static bool editing = true;
+static int focused = -1;
 static int scroll_line;
 static char status[200] = "ready";
 static char history[HISTORY_MAX][URL_MAX];
@@ -58,6 +85,17 @@ static int history_count;
 static int columns;
 static int visible_lines;
 static struct button buttons[3];
+static struct css sheet;
+static bool ignore_styles;
+static int plain_text_length;
+static struct image images[MAX_IMAGES];
+static int image_count;
+static char pending[MAX_IMAGES + 4][URL_MAX];
+static int pending_count;
+static int pending_next;
+static int stylesheet_count;
+static bool layout_stale;
+static uint64_t last_layout;
 
 static void layout_buttons(void)
 {
@@ -84,6 +122,15 @@ static int address_width(void)
     return buttons[2].x - 8 - address_left();
 }
 
+static void draw_clipped(int x, int y, const char *text, int fit, uint32_t color, bool tail)
+{
+    int length = (int)strlen(text);
+    const char *shown = tail && length > fit ? text + length - fit : text;
+    char clipped[URL_MAX];
+    str_copy(clipped, shown, (size_t)(fit > 0 ? (fit < URL_MAX - 1 ? fit + 1 : URL_MAX) : 1));
+    gfx_text(&canvas, x, y, clipped, color, 1);
+}
+
 static void draw_toolbar(void)
 {
     gfx_fill(&canvas, 0, 0, canvas.width, TOOLBAR_HEIGHT, COLOR_TOOLBAR);
@@ -93,17 +140,12 @@ static void draw_toolbar(void)
     int left = address_left();
     int width = address_width();
     gfx_fill(&canvas, left, 6, width, 24, 0xffffff);
-    gfx_frame(&canvas, left, 6, width, 24, editing ? 0x2563eb : COLOR_BORDER);
-    const char *text = editing ? address : current_url;
-    int fit = (width - 12) / FONT_WIDTH;
-    int length = (int)strlen(text);
-    const char *shown = editing && length > fit - 1 ? text + length - (fit - 1) : text;
-    char clipped[URL_MAX];
-    str_copy(clipped, shown, (size_t)(fit > 0 ? fit + 1 : 1));
-    gfx_text(&canvas, left + 6, 10, clipped, COLOR_TEXT, 1);
+    gfx_frame(&canvas, left, 6, width, 24, editing ? COLOR_FOCUS : COLOR_BORDER);
+    int fit = (width - 12) / FONT_WIDTH - 1;
+    draw_clipped(left + 6, 10, editing ? address : current_url, fit, COLOR_TEXT, editing);
     if (editing) {
-        int caret = left + 6 + (int)strlen(clipped) * FONT_WIDTH;
-        gfx_fill(&canvas, caret, 10, 2, FONT_HEIGHT, 0x2563eb);
+        int shown = address_length < fit ? address_length : fit;
+        gfx_fill(&canvas, left + 6 + shown * FONT_WIDTH, 10, 2, FONT_HEIGHT, COLOR_FOCUS);
     }
 }
 
@@ -120,9 +162,55 @@ static uint32_t run_color(int style)
     return COLOR_TEXT;
 }
 
+static void draw_text_field(const struct run *run, const struct field *field, int x, int y)
+{
+    int width = run->length * FONT_WIDTH;
+    bool active = focused == run->field;
+    gfx_fill(&canvas, x, y - 1, width, FONT_HEIGHT + 2, 0xffffff);
+    gfx_frame(&canvas, x, y - 1, width, FONT_HEIGHT + 2, active ? COLOR_FOCUS : COLOR_BORDER);
+    char shown[FIELD_VALUE_MAX];
+    str_copy(shown, field->value, sizeof(shown));
+    if (field->type == FIELD_PASSWORD)
+        for (char *c = shown; *c; c++)
+            *c = '*';
+    int fit = run->length - 2;
+    if (!shown[0] && !active)
+        draw_clipped(x + 4, y, field->placeholder, fit, COLOR_BORDER, false);
+    else
+        draw_clipped(x + 4, y, shown, fit, COLOR_TEXT, true);
+    if (active) {
+        int length = (int)strlen(shown);
+        int caret = length < fit ? length : fit;
+        gfx_fill(&canvas, x + 4 + caret * FONT_WIDTH, y, 2, FONT_HEIGHT, COLOR_FOCUS);
+    }
+}
+
+static void draw_field(const struct run *run, int x, int y)
+{
+    const struct field *field = &page->fields[run->field];
+    if (run->style & STYLE_FIELD) {
+        draw_text_field(run, field, x, y);
+    } else if (run->style & STYLE_CHECK) {
+        bool radio = field->type == FIELD_RADIO;
+        char mark[4] = { radio ? '(' : '[', field->checked ? (radio ? '*' : 'x') : ' ', radio ? ')' : ']', 0 };
+        gfx_text(&canvas, x, y, mark, COLOR_TEXT, 1);
+    } else if (run->style & STYLE_BUTTON) {
+        int width = run->length * FONT_WIDTH;
+        gfx_fill(&canvas, x, y - 1, width, FONT_HEIGHT + 2, COLOR_BUTTON);
+        gfx_frame(&canvas, x, y - 1, width, FONT_HEIGHT + 2, COLOR_BORDER);
+        char label[80];
+        str_copy(label, page->text + run->text + 1, (size_t)(run->length - 1 > 0 ? run->length - 1 : 1));
+        gfx_text(&canvas, x + FONT_WIDTH, y, label, COLOR_TEXT, 1);
+    }
+}
+
 static void draw_run(const struct run *run, int y)
 {
     int x = MARGIN + run->column * FONT_WIDTH;
+    if (run->field >= 0 && (run->style & (STYLE_FIELD | STYLE_CHECK | STYLE_BUTTON))) {
+        draw_field(run, x, y);
+        return;
+    }
     uint32_t color = run_color(run->style);
     bool bold = run->style & (STYLE_BOLD | STYLE_HEADING);
     if (run->style & STYLE_CODE)
@@ -137,6 +225,35 @@ static void draw_run(const struct run *run, int y)
         gfx_fill(&canvas, x, y + FONT_HEIGHT - 1, run->length * FONT_WIDTH, 1, color);
 }
 
+static struct image *find_image(const char *url)
+{
+    for (int i = 0; i < image_count; i++)
+        if (!strcmp(images[i].url, url))
+            return &images[i];
+    return 0;
+}
+
+static void draw_image_strip(const struct line *line, int y)
+{
+    const struct image_ref *ref = &page->images[line->image];
+    const struct image *image = find_image(ref->url);
+    int x = MARGIN + ref->column * FONT_WIDTH;
+    int first = line->image_row * LINE_HEIGHT;
+    int last = first + LINE_HEIGHT < ref->height ? first + LINE_HEIGHT : ref->height;
+    if (!image || !image->pixels) {
+        gfx_fill(&canvas, x, y, ref->width, last - first, COLOR_PLACEHOLDER);
+        return;
+    }
+    for (int row = first; row < last; row++) {
+        const uint32_t *source_row = image->pixels + (size_t)(row * image->height / ref->height) * image->width;
+        uint32_t *dest = canvas.pixels + (size_t)(y + row - first) * canvas.pitch + x;
+        int width = x + ref->width <= canvas.width - SCROLLBAR_WIDTH - 4 ? ref->width
+                                                                         : canvas.width - SCROLLBAR_WIDTH - 4 - x;
+        for (int column = 0; column < width; column++)
+            dest[column] = source_row[column * image->width / ref->width];
+    }
+}
+
 static void draw_content(void)
 {
     int top = TOOLBAR_HEIGHT;
@@ -146,8 +263,11 @@ static void draw_content(void)
         return;
     for (int i = 0; i < visible_lines && scroll_line + i < page->line_count; i++) {
         const struct line *line = &page->lines[scroll_line + i];
+        int y = top + 6 + i * LINE_HEIGHT;
+        if (line->image >= 0)
+            draw_image_strip(line, y);
         for (int r = 0; r < line->run_count; r++)
-            draw_run(&page->runs[line->first_run + r], top + 6 + i * LINE_HEIGHT);
+            draw_run(&page->runs[line->first_run + r], y);
     }
     if (page->line_count > visible_lines) {
         int track_x = canvas.width - SCROLLBAR_WIDTH - 3;
@@ -155,7 +275,7 @@ static void draw_content(void)
         thumb_h = thumb_h < 20 ? 20 : thumb_h;
         int thumb_y = top + (height - thumb_h) * scroll_line / (page->line_count - visible_lines);
         gfx_fill(&canvas, track_x, top, SCROLLBAR_WIDTH, height, 0xf3f4f6);
-        gfx_fill(&canvas, track_x, thumb_y, SCROLLBAR_WIDTH, thumb_h, 0x9ca3af);
+        gfx_fill(&canvas, track_x, thumb_y, SCROLLBAR_WIDTH, thumb_h, COLOR_BORDER);
     }
 }
 
@@ -168,10 +288,7 @@ static void draw_status(void)
     if (page && page->line_count > visible_lines)
         format(position, sizeof(position), "line %d of %d", scroll_line + 1, page->line_count);
     int position_width = (int)strlen(position) * FONT_WIDTH;
-    int fit = (canvas.width - position_width - 24) / FONT_WIDTH;
-    char text[200];
-    str_copy(text, status, (size_t)(fit > 0 ? (fit < 199 ? fit + 1 : 200) : 1));
-    gfx_text(&canvas, 8, top + 3, text, 0x374151, 1);
+    draw_clipped(8, top + 3, status, (canvas.width - position_width - 40) / FONT_WIDTH, 0x374151, false);
     gfx_text(&canvas, canvas.width - position_width - 8, top + 3, position, COLOR_QUIET, 1);
 }
 
@@ -198,11 +315,114 @@ static void show_progress(void *context, const char *message)
     present();
 }
 
-static void set_page(struct page *next)
+static int image_size(void *context, const char *url, int *width, int *height)
 {
+    (void)context;
+    const struct image *image = find_image(url);
+    if (!image)
+        return 0;
+    if (image->failed)
+        return -1;
+    *width = image->natural_width;
+    *height = image->natural_height;
+    return 1;
+}
+
+static struct page *build_page(bool styles)
+{
+    struct page_context context = { page_url, &sheet, !styles, image_size, 0 };
+    return page_from_html(source, columns, &context);
+}
+
+static void keep_field_values(struct page *next)
+{
+    if (!page || !next || page->field_count != next->field_count)
+        return;
+    for (int i = 0; i < next->field_count; i++) {
+        str_copy(next->fields[i].value, page->fields[i].value, FIELD_VALUE_MAX);
+        next->fields[i].checked = page->fields[i].checked;
+    }
+}
+
+static void relayout(void)
+{
+    layout_stale = false;
+    last_layout = uptime_ms();
+    if (!source)
+        return;
+    struct page *next = build_page(!ignore_styles);
+    if (next && !ignore_styles && next->text_length * 4 < plain_text_length) {
+        ignore_styles = true;
+        page_free(next);
+        next = build_page(false);
+    }
+    if (!next)
+        return;
+    keep_field_values(next);
     page_free(page);
     page = next;
+    if (focused >= page->field_count)
+        focused = -1;
+    int max = page->line_count > visible_lines ? page->line_count - visible_lines : 0;
+    scroll_line = scroll_line > max ? max : scroll_line;
+}
+
+static void clear_images(void)
+{
+    for (int i = 0; i < image_count; i++)
+        free(images[i].pixels);
+    image_count = 0;
+    pending_count = 0;
+    pending_next = 0;
+}
+
+static void queue_resource(const char *url)
+{
+    for (int i = 0; i < pending_count; i++)
+        if (!strcmp(pending[i], url))
+            return;
+    if (pending_count < MAX_IMAGES + 4 && (!strncmp(url, "http://", 7) || !strncmp(url, "https://", 8)))
+        str_copy(pending[pending_count++], url, URL_MAX);
+}
+
+static void queue_resources(void)
+{
+    for (int i = 0; i < page->stylesheet_count; i++)
+        queue_resource(page->stylesheets[i]);
+    stylesheet_count = pending_count;
+    for (int i = 0; i < page->image_count; i++)
+        queue_resource(page->images[i].url);
+}
+
+static void set_source(char *html, const char *url)
+{
+    free(source);
+    source = html;
+    str_copy(page_url, url, sizeof(page_url));
+    css_clear(&sheet);
+    sheet.viewport_width = columns * FONT_WIDTH;
+    ignore_styles = false;
+    clear_images();
+    page_free(page);
+    page = 0;
+    focused = -1;
     scroll_line = 0;
+    struct page *plain = build_page(false);
+    plain_text_length = plain ? plain->text_length : 0;
+    page_free(plain);
+    relayout();
+    if (page)
+        queue_resources();
+}
+
+static void show_html(const char *html, const char *url)
+{
+    size_t length = strlen(html);
+    char *copy = malloc(length + 1);
+    if (!copy)
+        return;
+    memcpy(copy, html, length + 1);
+    set_source(copy, url);
 }
 
 static void show_error(const char *url, const char *error)
@@ -212,15 +432,27 @@ static void show_error(const char *url, const char *error)
            "<h1>This page could not load</h1><p>%s</p><p>Address: %s</p>"
            "<p><a href=\"" HOME_URL "\">Go to the start page</a></p>",
            error, url);
-    set_page(page_from_html(html, columns, HOME_URL));
+    show_html(html, HOME_URL);
 }
 
-static void load(const char *url)
+static void show_text(char *text)
+{
+    free(source);
+    source = 0;
+    clear_images();
+    page_free(page);
+    page = page_from_text(text, columns);
+    focused = -1;
+    scroll_line = 0;
+    free(text);
+}
+
+static void load(const char *url, const char *form_body)
 {
     str_copy(current_url, url, sizeof(current_url));
     editing = false;
     if (!strcmp(url, HOME_URL)) {
-        set_page(page_from_html(home_page, columns, HOME_URL));
+        show_html(home_page, HOME_URL);
         set_status("start page");
         return;
     }
@@ -228,20 +460,27 @@ static void load(const char *url)
     set_status("loading %s", url);
     present();
     struct http_result result;
-    if (!http_fetch(url, &result, show_progress, 0)) {
+    if (!http_request(url, form_body, &result, show_progress, 0)) {
         show_error(url, result.error);
         set_status("failed: %s", result.error);
         return;
     }
     str_copy(current_url, result.url, sizeof(current_url));
-    bool html = !strncmp(result.content_type, "text/html", 9) || !strncmp(result.content_type, "application/xhtml", 17);
-    bool text = !strncmp(result.content_type, "text/", 5);
-    if (html)
-        set_page(page_from_html(result.body, columns, result.url));
-    else if (text)
-        set_page(page_from_text(result.body, columns));
-    else
-        show_error(result.url, "this file is not text, so the browser cannot show it");
+    const char *type = result.content_type;
+    bool html = !strncmp(type, "text/html", 9) || !strncmp(type, "application/xhtml", 17);
+    if (html) {
+        set_source(result.body, result.url);
+        result.body = 0;
+    } else if (!strncmp(type, "text/", 5)) {
+        show_text(result.body);
+        result.body = 0;
+    } else if (!strncmp(type, "image/", 6)) {
+        char wrapper[URL_MAX + 64];
+        format(wrapper, sizeof(wrapper), "<img src=\"%s\" alt=\"image\">", result.url);
+        show_html(wrapper, result.url);
+    } else {
+        show_error(result.url, "this file is not a page or an image, so the browser cannot show it");
+    }
     uint64_t elapsed = uptime_ms() - started;
     const char *title = page && page->title[0] ? page->title : result.url;
     set_status("%s  (%d, %u KiB in %lu.%lus)", title, result.status, (unsigned)(result.body_length / 1024),
@@ -249,14 +488,19 @@ static void load(const char *url)
     http_result_free(&result);
 }
 
-static void navigate(const char *url)
+static void navigate_with(const char *url, const char *form_body)
 {
     if (history_count == HISTORY_MAX) {
         memmove(history[0], history[1], sizeof(history[0]) * (HISTORY_MAX - 1));
         history_count--;
     }
     str_copy(history[history_count++], current_url, URL_MAX);
-    load(url);
+    load(url, form_body);
+}
+
+static void navigate(const char *url)
+{
+    navigate_with(url, 0);
 }
 
 static void go_back(void)
@@ -265,12 +509,112 @@ static void go_back(void)
         return;
     char previous[URL_MAX];
     str_copy(previous, history[--history_count], sizeof(previous));
-    load(previous);
+    load(previous, 0);
+}
+
+static uint32_t blend_on_white(const uint8_t *rgba)
+{
+    uint32_t alpha = rgba[3];
+    uint32_t r = (rgba[0] * alpha + 255 * (255 - alpha)) / 255;
+    uint32_t g = (rgba[1] * alpha + 255 * (255 - alpha)) / 255;
+    uint32_t b = (rgba[2] * alpha + 255 * (255 - alpha)) / 255;
+    return r << 16 | g << 8 | b;
+}
+
+static uint32_t *shrink(const uint8_t *rgba, int width, int height, int out_width, int out_height)
+{
+    uint32_t *pixels = malloc((size_t)out_width * out_height * 4);
+    if (!pixels)
+        return 0;
+    for (int y = 0; y < out_height; y++) {
+        int y0 = y * height / out_height;
+        int y1 = (y + 1) * height / out_height;
+        y1 = y1 > y0 ? y1 : y0 + 1;
+        for (int x = 0; x < out_width; x++) {
+            int x0 = x * width / out_width;
+            int x1 = (x + 1) * width / out_width;
+            x1 = x1 > x0 ? x1 : x0 + 1;
+            uint32_t sum[3] = { 0, 0, 0 };
+            uint32_t count = 0;
+            for (int sy = y0; sy < y1; sy++) {
+                for (int sx = x0; sx < x1; sx++) {
+                    uint32_t color = blend_on_white(rgba + ((size_t)sy * width + sx) * 4);
+                    sum[0] += color >> 16;
+                    sum[1] += (color >> 8) & 0xff;
+                    sum[2] += color & 0xff;
+                    count++;
+                }
+            }
+            pixels[(size_t)y * out_width + x] = (sum[0] / count) << 16 | (sum[1] / count) << 8 | sum[2] / count;
+        }
+    }
+    return pixels;
+}
+
+static void decode_image(struct image *image, const char *data, size_t length)
+{
+    int width, height, channels;
+    if (!stbi_info_from_memory((const stbi_uc *)data, (int)length, &width, &height, &channels) ||
+        (int64_t)width * height > MAX_IMAGE_PIXELS)
+        return;
+    stbi_uc *rgba = stbi_load_from_memory((const stbi_uc *)data, (int)length, &width, &height, &channels, 4);
+    if (!rgba)
+        return;
+    int max_width = columns * FONT_WIDTH;
+    int out_width = width > max_width ? max_width : width;
+    int out_height = (int)((int64_t)height * out_width / width);
+    image->pixels = shrink(rgba, width, height, out_width, out_height > 0 ? out_height : 1);
+    stbi_image_free(rgba);
+    if (!image->pixels)
+        return;
+    image->width = out_width;
+    image->height = out_height > 0 ? out_height : 1;
+    image->natural_width = width;
+    image->natural_height = height;
+    image->failed = false;
+}
+
+static void load_image(const char *url, const struct http_result *result)
+{
+    if (image_count == MAX_IMAGES)
+        return;
+    struct image *image = &images[image_count++];
+    memset(image, 0, sizeof(*image));
+    str_copy(image->url, url, sizeof(image->url));
+    image->failed = true;
+    if (result->status == 200)
+        decode_image(image, result->body, result->body_length);
+}
+
+static void load_next_resource(void)
+{
+    const char *url = pending[pending_next];
+    bool stylesheet = pending_next < stylesheet_count;
+    set_status("loading %s %d of %d", stylesheet ? "style" : "image", pending_next + 1, pending_count);
+    present();
+    pending_next++;
+    struct http_result result;
+    bool fetched = http_fetch(url, &result, 0, 0);
+    if (stylesheet) {
+        if (fetched && result.status == 200)
+            css_parse(&sheet, result.body, result.body_length);
+    } else {
+        load_image(url, fetched ? &result : &(struct http_result){ 0 });
+    }
+    if (fetched)
+        http_result_free(&result);
+    layout_stale = true;
+    bool done = pending_next == pending_count;
+    if (stylesheet || done || uptime_ms() - last_layout > RELAYOUT_MS)
+        relayout();
+    if (done)
+        set_status("%s  (%d images)", page && page->title[0] ? page->title : current_url, image_count);
 }
 
 static void start_editing(const char *initial)
 {
     editing = true;
+    focused = -1;
     str_copy(address, initial, sizeof(address));
     address_length = (int)strlen(address);
 }
@@ -284,9 +628,109 @@ static void scroll_by(int lines)
 
 static void submit_address(void)
 {
-    if (!address_length)
+    if (address_length)
+        navigate(address);
+}
+
+static void append_encoded(char *out, size_t size, size_t *used, const char *text)
+{
+    static const char hex[] = "0123456789ABCDEF";
+    for (; *text && *used + 4 < size; text++) {
+        unsigned char c = (unsigned char)*text;
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+            c == '.' || c == '~') {
+            out[(*used)++] = (char)c;
+        } else if (c == ' ') {
+            out[(*used)++] = '+';
+        } else {
+            out[(*used)++] = '%';
+            out[(*used)++] = hex[c >> 4];
+            out[(*used)++] = hex[c & 15];
+        }
+    }
+    out[*used] = 0;
+}
+
+static bool field_submitted(const struct field *field, int index, int submitter)
+{
+    switch (field->type) {
+    case FIELD_CHECKBOX:
+    case FIELD_RADIO:
+        return field->checked;
+    case FIELD_SUBMIT:
+        return index == submitter;
+    default:
+        return true;
+    }
+}
+
+static void submit_form(int form, int submitter)
+{
+    if (form < 0 || form >= page->form_count)
         return;
-    navigate(address);
+    char query[URL_MAX];
+    size_t used = 0;
+    query[0] = 0;
+    for (int i = 0; i < page->field_count; i++) {
+        const struct field *field = &page->fields[i];
+        if (field->form != form || !field->name[0] || !field_submitted(field, i, submitter))
+            continue;
+        if (used && used + 1 < sizeof(query))
+            query[used++] = '&';
+        append_encoded(query, sizeof(query), &used, field->name);
+        if (used + 1 < sizeof(query))
+            query[used++] = '=';
+        append_encoded(query, sizeof(query), &used, field->value);
+    }
+    const struct form *target = &page->forms[form];
+    focused = -1;
+    if (target->post) {
+        char action[URL_MAX];
+        str_copy(action, target->action, sizeof(action));
+        navigate_with(action, query);
+        return;
+    }
+    char url[URL_MAX];
+    str_copy(url, target->action, sizeof(url));
+    char *mark = url;
+    while (*mark && *mark != '?')
+        mark++;
+    format(mark, sizeof(url) - (size_t)(mark - url), "?%s", query);
+    navigate(url);
+}
+
+static bool text_field(int index)
+{
+    return index >= 0 && (page->fields[index].type == FIELD_TEXT || page->fields[index].type == FIELD_PASSWORD);
+}
+
+static void focus_next_field(void)
+{
+    for (int step = 1; step <= page->field_count; step++) {
+        int index = (focused + step) % page->field_count;
+        if (text_field(index)) {
+            focused = index;
+            return;
+        }
+    }
+}
+
+static void field_key(int key)
+{
+    struct field *field = &page->fields[focused];
+    size_t length = strlen(field->value);
+    if (key == '\n')
+        submit_form(field->form, -1);
+    else if (key == 27)
+        focused = -1;
+    else if (key == '\t')
+        focus_next_field();
+    else if (key == '\b' && length)
+        field->value[length - 1] = 0;
+    else if (key >= ' ' && key < 127 && length + 1 < FIELD_VALUE_MAX) {
+        field->value[length] = (char)key;
+        field->value[length + 1] = 0;
+    }
 }
 
 static void edit_key(int key)
@@ -332,18 +776,24 @@ static void page_key(int key)
     case '/':
         start_editing("");
         break;
+    case '\t':
+        if (page)
+            focus_next_field();
+        break;
     }
 }
 
-static const struct run *run_at(int x, int y)
+static const struct line *line_at(int y)
 {
     if (!page || y < TOOLBAR_HEIGHT + 6)
         return 0;
     int index = scroll_line + (y - TOOLBAR_HEIGHT - 6) / LINE_HEIGHT;
-    if (index >= page->line_count)
-        return 0;
+    return index < page->line_count ? &page->lines[index] : 0;
+}
+
+static const struct run *run_at(const struct line *line, int x)
+{
     int column = (x - MARGIN) / FONT_WIDTH;
-    const struct line *line = &page->lines[index];
     for (int r = 0; r < line->run_count; r++) {
         const struct run *run = &page->runs[line->first_run + r];
         if (column >= run->column && column < run->column + run->length)
@@ -352,29 +802,72 @@ static const struct run *run_at(int x, int y)
     return 0;
 }
 
+static void click_field(int index)
+{
+    struct field *field = &page->fields[index];
+    if (text_field(index)) {
+        focused = index;
+    } else if (field->type == FIELD_SUBMIT) {
+        submit_form(field->form, index);
+    } else if (field->type == FIELD_CHECKBOX) {
+        field->checked = !field->checked;
+    } else if (field->type == FIELD_RADIO) {
+        for (int i = 0; i < page->field_count; i++)
+            if (page->fields[i].type == FIELD_RADIO && page->fields[i].form == field->form &&
+                !strcmp(page->fields[i].name, field->name))
+                page->fields[i].checked = false;
+        field->checked = true;
+    }
+}
+
 static bool on_button(const struct button *button, int x, int y)
 {
     return x >= button->x && x < button->x + button->w && y >= 6 && y < 30;
 }
 
+static void click_toolbar(int x, int y)
+{
+    if (on_button(&buttons[0], x, y))
+        go_back();
+    else if (on_button(&buttons[1], x, y))
+        load(current_url, 0);
+    else if (on_button(&buttons[2], x, y))
+        editing ? submit_address() : load(current_url, 0);
+    else if (x >= address_left() && x < address_left() + address_width())
+        start_editing(current_url);
+}
+
 static void click(int x, int y)
 {
     if (y < TOOLBAR_HEIGHT) {
-        if (on_button(&buttons[0], x, y))
-            go_back();
-        else if (on_button(&buttons[1], x, y))
-            load(current_url);
-        else if (on_button(&buttons[2], x, y))
-            editing ? submit_address() : load(current_url);
-        else if (x >= address_left() && x < address_left() + address_width())
-            start_editing(current_url);
+        click_toolbar(x, y);
         return;
     }
     editing = false;
-    const struct run *run = run_at(x, y);
+    focused = -1;
+    const struct line *line = line_at(y);
+    if (!line)
+        return;
+    const struct run *run = run_at(line, x);
+    if (run && run->field >= 0) {
+        click_field(run->field);
+        return;
+    }
     const char *link = run ? page_link(page, run->link) : 0;
+    if (!link && line->image >= 0)
+        link = page_link(page, page->images[line->image].link);
     if (link)
         navigate(link);
+}
+
+static void handle_key(int key)
+{
+    if (editing)
+        edit_key(key);
+    else if (focused >= 0 && page)
+        field_key(key);
+    else
+        page_key(key);
 }
 
 static void handle_event(const struct flint_event *event, int *previous_buttons)
@@ -384,10 +877,7 @@ static void handle_event(const struct flint_event *event, int *previous_buttons)
         exit(0);
     }
     if (event->type == EVENT_KEY) {
-        if (editing)
-            edit_key(event->key);
-        else
-            page_key(event->key);
+        handle_key(event->key);
     } else if (event->type == EVENT_MOUSE) {
         if (event->wheel)
             scroll_by(event->wheel * 3);
@@ -413,7 +903,7 @@ int main(int argc, char **argv)
     layout_buttons();
     columns = (width - MARGIN * 2 - SCROLLBAR_WIDTH) / FONT_WIDTH;
     visible_lines = (height - TOOLBAR_HEIGHT - STATUS_HEIGHT - 8) / LINE_HEIGHT;
-    load(HOME_URL);
+    load(HOME_URL, 0);
     if (argc > 1)
         navigate(argv[1]);
     else
@@ -427,8 +917,15 @@ int main(int argc, char **argv)
             handle_event(&event, &buttons_down);
             changed = true;
         }
-        if (changed)
+        if (changed) {
             present();
-        sleep_ms(15);
+        } else if (pending_next < pending_count) {
+            load_next_resource();
+            present();
+        } else {
+            if (layout_stale)
+                relayout();
+            sleep_ms(15);
+        }
     }
 }

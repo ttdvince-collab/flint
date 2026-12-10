@@ -85,8 +85,10 @@ void kmain(void)
     vmm_init();
     kprintf("memory: %u MiB usable, %u MiB used after %u MiB heap\n", (unsigned)(pmm_total_bytes() >> 20),
             (unsigned)(pmm_used_bytes() >> 20), HEAP_BYTES >> 20);
+    acpi_init();
+    pci_init();
     input_init();
-    kprintf("input: ps/2 keyboard and mouse enabled\n");
+    usb_init();
     init_filesystem();
     net_init();
     proc_init();

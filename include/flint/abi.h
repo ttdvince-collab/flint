@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 
-#define FLINT_VERSION "0.2.0"
+#define FLINT_VERSION "0.3.0"
 
 enum flint_syscall {
     SYS_EXIT,
@@ -41,6 +41,8 @@ enum flint_syscall {
     SYS_WIN_SEND,
     SYS_WIN_LIST,
     SYS_WIN_BLIT,
+    SYS_DEVICES,
+    SYS_POWER,
     SYS_COUNT
 };
 
@@ -63,9 +65,17 @@ struct flint_net_info {
     uint32_t netmask;
     uint32_t gateway;
     uint32_t dns;
+    char card[24];
 };
 
 #define FLINT_O_CREATE 1
+
+#define FLINT_DEVICE_NAME 64
+
+enum flint_power {
+    POWER_REBOOT,
+    POWER_OFF
+};
 
 #define FLINT_NAME_MAX 64
 

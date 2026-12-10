@@ -118,6 +118,7 @@ void input_init(void);
 void keyboard_irq(void);
 void mouse_irq(void);
 bool input_poll(struct flint_event *event);
+void input_push(struct flint_event event);
 
 struct file_node {
     char name[FLINT_NAME_MAX];
@@ -175,14 +176,44 @@ bool proc_file_in_use(struct file_node *node);
 
 struct interrupt_frame *syscall_dispatch(struct interrupt_frame *frame);
 
-uint32_t pci_read(uint8_t bus, uint8_t slot, uint8_t func, uint8_t offset);
-void pci_write(uint8_t bus, uint8_t slot, uint8_t func, uint8_t offset, uint32_t value);
-bool pci_find(uint16_t vendor, uint16_t device, uint8_t *bus, uint8_t *slot, uint8_t *func);
+struct pci_device {
+    uint8_t bus;
+    uint8_t slot;
+    uint8_t func;
+    uint8_t class;
+    uint8_t subclass;
+    uint8_t prog_if;
+    uint16_t vendor;
+    uint16_t device;
+};
+
+void pci_init(void);
+uint32_t pci_read(const struct pci_device *dev, uint8_t offset);
+void pci_write(const struct pci_device *dev, uint8_t offset, uint32_t value);
+struct pci_device *pci_find_id(const uint32_t *ids, size_t count);
+struct pci_device *pci_find_class(uint8_t class, uint8_t subclass, uint8_t prog_if, int index);
+void *pci_map_bar(const struct pci_device *dev, int index, size_t length);
 void *vmm_map_mmio(uint64_t phys, size_t length);
 
-bool e1000_init(uint8_t mac[6]);
-void e1000_send(const void *frame, size_t length);
-size_t e1000_receive(void *buffer, size_t size);
+void device_add(const char *fmt, ...);
+void device_remove(const char *fmt, ...);
+int device_list(char (*out)[FLINT_DEVICE_NAME], int max);
+
+void usb_init(void);
+void usb_poll(void);
+
+void acpi_init(void);
+__attribute__((noreturn)) void power_off(void);
+__attribute__((noreturn)) void power_reboot(void);
+
+struct nic {
+    const char *name;
+    void (*send)(const void *frame, size_t length);
+    size_t (*receive)(void *buffer, size_t size);
+};
+
+bool e1000_init(uint8_t mac[6], struct nic *nic);
+bool rtl8169_init(uint8_t mac[6], struct nic *nic);
 
 void net_init(void);
 void net_tick(void);
