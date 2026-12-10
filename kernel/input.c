@@ -15,7 +15,8 @@ static unsigned queue_tail;
 static bool shift_held;
 static bool caps_lock;
 static bool extended;
-static uint8_t mouse_packet[3];
+static uint8_t mouse_packet[4];
+static int mouse_packet_size = 3;
 static int mouse_index;
 
 static void push_event(struct flint_event event)
@@ -51,13 +52,26 @@ static void controller_command(uint8_t command)
     outb(PS2_STATUS, command);
 }
 
-static void mouse_command(uint8_t command)
+static uint8_t mouse_command(uint8_t command)
 {
     controller_command(0xd4);
     wait_write();
     outb(PS2_DATA, command);
     wait_read();
-    inb(PS2_DATA);
+    return inb(PS2_DATA);
+}
+
+static void enable_wheel(void)
+{
+    static const uint8_t rates[] = { 200, 100, 80 };
+    for (size_t i = 0; i < sizeof(rates); i++) {
+        mouse_command(0xf3);
+        mouse_command(rates[i]);
+    }
+    mouse_command(0xf2);
+    wait_read();
+    if (inb(PS2_DATA) == 3)
+        mouse_packet_size = 4;
 }
 
 void input_init(void)
@@ -74,6 +88,7 @@ void input_init(void)
     wait_write();
     outb(PS2_DATA, config);
     mouse_command(0xf6);
+    enable_wheel();
     mouse_command(0xf4);
 }
 
@@ -90,6 +105,16 @@ static int extended_key(uint8_t code)
         return KEY_RIGHT;
     case 0x1c:
         return '\n';
+    case 0x49:
+        return KEY_PAGE_UP;
+    case 0x51:
+        return KEY_PAGE_DOWN;
+    case 0x47:
+        return KEY_HOME;
+    case 0x4f:
+        return KEY_END;
+    case 0x53:
+        return KEY_DELETE;
     default:
         return 0;
     }
@@ -110,6 +135,7 @@ static int translate_key(uint8_t code)
 void keyboard_irq(void)
 {
     uint8_t code = inb(PS2_DATA);
+    entropy_add(code);
     if (code == 0xe0) {
         extended = true;
         return;
@@ -136,10 +162,11 @@ void keyboard_irq(void)
 void mouse_irq(void)
 {
     uint8_t value = inb(PS2_DATA);
+    entropy_add(value);
     if (mouse_index == 0 && !(value & 0x08))
         return;
     mouse_packet[mouse_index++] = value;
-    if (mouse_index < 3)
+    if (mouse_index < mouse_packet_size)
         return;
     mouse_index = 0;
     uint8_t flags = mouse_packet[0];
@@ -147,5 +174,6 @@ void mouse_irq(void)
         return;
     int dx = mouse_packet[1] - ((flags & 0x10) ? 256 : 0);
     int dy = mouse_packet[2] - ((flags & 0x20) ? 256 : 0);
-    push_event((struct flint_event){ .type = EVENT_MOUSE, .dx = dx, .dy = -dy, .buttons = flags & 7 });
+    int wheel = mouse_packet_size == 4 ? (int8_t)(mouse_packet[3] << 4) >> 4 : 0;
+    push_event((struct flint_event){ .type = EVENT_MOUSE, .dx = dx, .dy = -dy, .buttons = flags & 7, .wheel = wheel });
 }

@@ -77,7 +77,9 @@ void kmain(void)
     idt_init();
     pic_init();
     pit_init(TIMER_HZ);
-    kprintf("cpu: gdt, tss, idt, pic and %u hz timer ready\n", TIMER_HZ);
+    clock_init();
+    kprintf("cpu: gdt, tss, idt, pic and %u hz timer ready, rdrand %s\n", TIMER_HZ,
+            clock_has_rdrand() ? "available" : "missing, using interrupt timing");
     pmm_init();
     heap_init(HEAP_BYTES);
     vmm_init();

@@ -2,18 +2,15 @@
 
 void *memset(void *dest, int value, size_t count)
 {
-    unsigned char *d = dest;
-    while (count--)
-        *d++ = (unsigned char)value;
+    void *d = dest;
+    __asm__ volatile("rep stosb" : "+D"(d), "+c"(count) : "a"(value) : "memory");
     return dest;
 }
 
 void *memcpy(void *dest, const void *src, size_t count)
 {
-    unsigned char *d = dest;
-    const unsigned char *s = src;
-    while (count--)
-        *d++ = *s++;
+    void *d = dest;
+    __asm__ volatile("rep movsb" : "+D"(d), "+S"(src), "+c"(count) : : "memory");
     return dest;
 }
 

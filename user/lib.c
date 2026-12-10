@@ -229,24 +229,141 @@ void format_ip(char *text, size_t size, uint32_t ip)
     format(text, size, "%u.%u.%u.%u", ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255);
 }
 
+struct block {
+    size_t size;
+    struct block *next;
+    bool free;
+};
+
+#define BLOCK_HEADER ((sizeof(struct block) + 15) & ~(size_t)15)
+
+static struct block *heap_first;
+static struct block *heap_last;
+
+static struct block *grow_heap(size_t size)
+{
+    size_t request = size + BLOCK_HEADER > HEAP_CHUNK ? size + BLOCK_HEADER : HEAP_CHUNK;
+    struct block *block = (struct block *)syscall1(SYS_ALLOC, request);
+    if (!block)
+        return 0;
+    block->size = request - BLOCK_HEADER;
+    block->next = 0;
+    block->free = true;
+    if (heap_last)
+        heap_last->next = block;
+    else
+        heap_first = block;
+    heap_last = block;
+    return block;
+}
+
+static void split_block(struct block *block, size_t size)
+{
+    if (block->size < size + BLOCK_HEADER + 64)
+        return;
+    struct block *rest = (struct block *)((uint8_t *)block + BLOCK_HEADER + size);
+    rest->size = block->size - size - BLOCK_HEADER;
+    rest->next = block->next;
+    rest->free = true;
+    block->next = rest;
+    block->size = size;
+    if (heap_last == block)
+        heap_last = rest;
+}
+
 void *malloc(size_t size)
 {
-    static uint8_t *chunk;
-    static size_t remaining;
     size = (size + 15) & ~(size_t)15;
-    if (size > remaining) {
-        size_t request = size > HEAP_CHUNK ? size : HEAP_CHUNK;
-        chunk = (uint8_t *)syscall1(SYS_ALLOC, request);
-        if (!chunk) {
-            remaining = 0;
-            return 0;
+    struct block *block = heap_first;
+    while (block && !(block->free && block->size >= size))
+        block = block->next;
+    if (!block && !(block = grow_heap(size)))
+        return 0;
+    split_block(block, size);
+    block->free = false;
+    return (uint8_t *)block + BLOCK_HEADER;
+}
+
+static bool adjacent(struct block *block)
+{
+    return block->next && (uint8_t *)block + BLOCK_HEADER + block->size == (uint8_t *)block->next;
+}
+
+void free(void *pointer)
+{
+    if (!pointer)
+        return;
+    struct block *block = (struct block *)((uint8_t *)pointer - BLOCK_HEADER);
+    block->free = true;
+    for (block = heap_first; block; block = block->next) {
+        while (block->free && block->next && block->next->free && adjacent(block)) {
+            if (heap_last == block->next)
+                heap_last = block;
+            block->size += BLOCK_HEADER + block->next->size;
+            block->next = block->next->next;
         }
-        remaining = request;
     }
-    void *pointer = chunk;
-    chunk += size;
-    remaining -= size;
-    return pointer;
+}
+
+void *realloc(void *pointer, size_t size)
+{
+    if (!pointer)
+        return malloc(size);
+    struct block *block = (struct block *)((uint8_t *)pointer - BLOCK_HEADER);
+    if (block->size >= size)
+        return pointer;
+    void *bigger = malloc(size);
+    if (bigger) {
+        memcpy(bigger, pointer, block->size);
+        free(pointer);
+    }
+    return bigger;
+}
+
+uint64_t unix_time(void)
+{
+    return (uint64_t)syscall0(SYS_TIME);
+}
+
+void random_bytes(void *buffer, size_t length)
+{
+    syscall2(SYS_RANDOM, buffer, length);
+}
+
+int win_create(const char *title, int width, int height)
+{
+    return (int)syscall3(SYS_WIN_CREATE, title, width, height);
+}
+
+void win_destroy(int id)
+{
+    syscall1(SYS_WIN_DESTROY, id);
+}
+
+void win_present(int id, const uint32_t *pixels)
+{
+    syscall2(SYS_WIN_PRESENT, id, pixels);
+}
+
+int win_poll(int id, struct flint_event *event)
+{
+    return (int)syscall2(SYS_WIN_POLL, id, event);
+}
+
+int win_send(int id, const struct flint_event *event)
+{
+    return (int)syscall2(SYS_WIN_SEND, id, event);
+}
+
+int win_list(struct flint_window_info *list, int max)
+{
+    return (int)syscall2(SYS_WIN_LIST, list, max);
+}
+
+void win_blit(int id, uint32_t *dest, int width, int height, int x, int y)
+{
+    uint64_t position = (uint32_t)x | (uint64_t)(uint32_t)y << 32;
+    syscall5(SYS_WIN_BLIT, id, (long)dest, width, height, (long)position);
 }
 
 int printf(const char *fmt, ...)

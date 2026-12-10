@@ -8,6 +8,8 @@ QEMU_FLAGS := -M q35 -m 512M -nic user,model=e1000 -serial stdio
 OVMF := /usr/share/ovmf/OVMF.fd
 FONT := /usr/share/consolefonts/Lat15-Terminus16.psf.gz
 LIMINE_BRANCH := v9.x-binary
+BEARSSL_TAG := v0.6
+CA_BUNDLE := /etc/ssl/certs/ca-certificates.crt
 
 BUILD := build
 ISO := flint.iso
@@ -16,17 +18,24 @@ COMMON_FLAGS := -target x86_64-unknown-none-elf -std=gnu17 -O2 -Wall -Wextra -ff
 	-fno-stack-protector -fno-stack-check -fno-pic -fno-pie -mgeneral-regs-only -mno-red-zone \
 	-Iinclude -MMD -MP
 KERNEL_CFLAGS := $(COMMON_FLAGS) -mcmodel=kernel -Ilimine
-USER_CFLAGS := $(COMMON_FLAGS) -Iuser
+USER_CFLAGS := $(COMMON_FLAGS) -Iuser -Iuser/libc -Ibearssl/inc
+BEARSSL_CFLAGS := -target x86_64-unknown-none-elf -std=gnu17 -O2 -w -ffreestanding -fno-stack-protector \
+	-fno-pic -fno-pie -mgeneral-regs-only -mno-red-zone -Iuser/libc -Ibearssl/inc -Ibearssl/src \
+	-DBR_USE_URANDOM=0 -DBR_USE_WIN32_RAND=0 -DBR_USE_GETENTROPY=0 -DBR_USE_UNIX_TIME=0 -DBR_USE_WIN32_TIME=0 \
+	-DBR_RDRAND=0 -DBR_AES_X86NI=0 -DBR_SSE2=0 -DBR_POWER8=0
 
 COMMON_SOURCES := $(wildcard common/*.c)
 KERNEL_SOURCES := $(wildcard kernel/*.c)
 USER_LIB_SOURCES := user/lib.c user/terminal.c user/shell.c
-PROGRAMS := desktop fetch hello crash web
+WEB_SOURCES := user/url.c user/http.c user/html.c
+PROGRAMS := desktop fetch hello crash web browser
+WEB_PROGRAMS := web browser
 
 ASSETS_C := $(BUILD)/assets.c
 KERNEL_OBJECTS := $(patsubst %.c,$(BUILD)/kernel/%.o,$(KERNEL_SOURCES) $(COMMON_SOURCES)) \
 	$(BUILD)/kernel/assets.o $(BUILD)/kernel/interrupts.o
 USER_LIB_OBJECTS := $(patsubst %.c,$(BUILD)/user/%.o,$(USER_LIB_SOURCES) $(COMMON_SOURCES)) $(BUILD)/user/assets.o
+WEB_OBJECTS := $(patsubst %.c,$(BUILD)/user/%.o,$(WEB_SOURCES)) $(BUILD)/user/trust_anchors.o
 PROGRAM_BINARIES := $(addprefix $(BUILD)/rootfs/bin/,$(PROGRAMS))
 ROOTFS_FILES := $(wildcard rootfs/*)
 
@@ -43,6 +52,25 @@ $(ASSETS_C): tools/mkassets.py assets/logo.png
 	mkdir -p $(dir $@)
 	$(PYTHON) tools/mkassets.py $(FONT) assets/logo.png $@
 
+bearssl/inc/bearssl.h:
+	rm -rf bearssl
+	git clone https://www.bearssl.org/git/BearSSL bearssl
+	git -C bearssl checkout -q $(BEARSSL_TAG)
+
+bearssl/build/brssl: bearssl/inc/bearssl.h
+	$(MAKE) -C bearssl build/brssl
+
+$(BUILD)/trust_anchors.c: bearssl/build/brssl $(CA_BUNDLE)
+	mkdir -p $(dir $@)
+	(echo '#include <bearssl.h>'; ./bearssl/build/brssl ta -q $(CA_BUNDLE); \
+	 echo 'const br_x509_trust_anchor *const flint_trust_anchors = TAs;'; \
+	 echo 'const size_t flint_trust_anchor_count = TAs_NUM;') > $@
+
+$(BUILD)/libbearssl.a: bearssl/inc/bearssl.h
+	rm -rf $(BUILD)/bearssl && mkdir -p $(BUILD)/bearssl
+	find bearssl/src -name '*.c' | xargs -P 8 -I {} sh -c '$(CC) $(BEARSSL_CFLAGS) -c {} -o $(BUILD)/bearssl/$$(basename {} .c).o'
+	$(AR) rcs $@ $(BUILD)/bearssl/*.o
+
 $(BUILD)/kernel/%.o: %.c limine/limine.h
 	mkdir -p $(dir $@)
 	$(CC) $(KERNEL_CFLAGS) -c $< -o $@
@@ -57,13 +85,21 @@ $(BUILD)/kernel/interrupts.o: kernel/interrupts.asm
 $(BUILD)/flint.elf: $(KERNEL_OBJECTS) kernel/linker.ld
 	$(LD) -nostdlib -static -z max-page-size=0x1000 -T kernel/linker.ld $(KERNEL_OBJECTS) -o $@
 
-$(BUILD)/user/%.o: %.c
+$(BUILD)/user/%.o: %.c | bearssl/inc/bearssl.h
 	mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
 $(BUILD)/user/assets.o: $(ASSETS_C)
 	mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+$(BUILD)/user/trust_anchors.o: $(BUILD)/trust_anchors.c
+	mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -w -c $< -o $@
+
+$(BUILD)/libweb.a: $(WEB_OBJECTS)
+	rm -f $@
+	$(AR) rcs $@ $^
 
 $(BUILD)/libflint.a: $(USER_LIB_OBJECTS)
 	rm -f $@
@@ -72,6 +108,12 @@ $(BUILD)/libflint.a: $(USER_LIB_OBJECTS)
 $(BUILD)/rootfs/bin/%: $(BUILD)/user/user/%.o $(BUILD)/libflint.a user/linker.ld
 	mkdir -p $(dir $@)
 	$(LD) -nostdlib -static -z max-page-size=0x1000 -T user/linker.ld $< $(BUILD)/libflint.a -o $@
+
+$(addprefix $(BUILD)/rootfs/bin/,$(WEB_PROGRAMS)): $(BUILD)/rootfs/bin/%: $(BUILD)/user/user/%.o $(BUILD)/libweb.a \
+		$(BUILD)/libbearssl.a $(BUILD)/libflint.a user/linker.ld
+	mkdir -p $(dir $@)
+	$(LD) -nostdlib -static -z max-page-size=0x1000 -T user/linker.ld $< $(BUILD)/libweb.a $(BUILD)/libbearssl.a \
+		$(BUILD)/libflint.a -o $@
 
 $(BUILD)/initrd.tar: $(PROGRAM_BINARIES) $(ROOTFS_FILES)
 	cp $(ROOTFS_FILES) $(BUILD)/rootfs/
@@ -98,6 +140,6 @@ clean:
 	rm -rf $(BUILD) $(ISO)
 
 distclean: clean
-	rm -rf limine
+	rm -rf limine bearssl
 
 -include $(shell find $(BUILD) -name '*.d' 2>/dev/null)

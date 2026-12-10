@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 
-#define FLINT_VERSION "0.1.0"
+#define FLINT_VERSION "0.2.0"
 
 enum flint_syscall {
     SYS_EXIT,
@@ -32,6 +32,15 @@ enum flint_syscall {
     SYS_TCP_SEND,
     SYS_TCP_RECV,
     SYS_TCP_CLOSE,
+    SYS_TIME,
+    SYS_RANDOM,
+    SYS_WIN_CREATE,
+    SYS_WIN_DESTROY,
+    SYS_WIN_PRESENT,
+    SYS_WIN_POLL,
+    SYS_WIN_SEND,
+    SYS_WIN_LIST,
+    SYS_WIN_BLIT,
     SYS_COUNT
 };
 
@@ -63,14 +72,20 @@ struct flint_net_info {
 enum flint_event_type {
     EVENT_NONE,
     EVENT_KEY,
-    EVENT_MOUSE
+    EVENT_MOUSE,
+    EVENT_CLOSE
 };
 
 enum flint_key {
     KEY_UP = 0x100,
     KEY_DOWN,
     KEY_LEFT,
-    KEY_RIGHT
+    KEY_RIGHT,
+    KEY_PAGE_UP,
+    KEY_PAGE_DOWN,
+    KEY_HOME,
+    KEY_END,
+    KEY_DELETE
 };
 
 #define MOUSE_LEFT 1
@@ -80,9 +95,23 @@ enum flint_key {
 struct flint_event {
     int32_t type;
     int32_t key;
+    int32_t x;
+    int32_t y;
     int32_t dx;
     int32_t dy;
     int32_t buttons;
+    int32_t wheel;
+};
+
+#define WINDOW_TITLE_MAX 32
+
+struct flint_window_info {
+    int32_t id;
+    int32_t owner;
+    int32_t width;
+    int32_t height;
+    uint32_t version;
+    char title[WINDOW_TITLE_MAX];
 };
 
 struct flint_fb_info {

@@ -49,6 +49,18 @@ int tcp_open(const char *host, uint16_t port, uint32_t *ip);
 bool tcp_send_all(int socket, const void *data, size_t length);
 void format_ip(char *text, size_t size, uint32_t ip);
 
+uint64_t unix_time(void);
+void random_bytes(void *buffer, size_t length);
+int win_create(const char *title, int width, int height);
+void win_destroy(int id);
+void win_present(int id, const uint32_t *pixels);
+int win_poll(int id, struct flint_event *event);
+int win_send(int id, const struct flint_event *event);
+int win_list(struct flint_window_info *list, int max);
+void win_blit(int id, uint32_t *dest, int width, int height, int x, int y);
+
 void *malloc(size_t size);
+void free(void *pointer);
+void *realloc(void *pointer, size_t size);
 int printf(const char *fmt, ...);
 void puts(const char *text);

@@ -256,6 +256,60 @@ static int64_t sys_tcp_recv(int socket, uint64_t buffer, size_t length)
     return tcp_recv(socket, proc_current()->pid, (void *)buffer, length);
 }
 
+static int64_t sys_random(uint64_t buffer, size_t length)
+{
+    if (length > 4096 || !user_range(buffer, length))
+        return -1;
+    random_fill((uint8_t *)buffer, length);
+    return (int64_t)length;
+}
+
+static int64_t sys_win_create(uint64_t title_address, int width, int height)
+{
+    char title[WINDOW_TITLE_MAX];
+    if (!user_string(title_address, title, sizeof(title)))
+        return -1;
+    return window_create(proc_current()->pid, title, width, height);
+}
+
+static int64_t sys_win_present(int id, uint64_t pixels)
+{
+    size_t bytes = window_pixel_bytes(id);
+    if (!bytes || !user_range(pixels, bytes))
+        return -1;
+    return window_present(id, proc_current()->pid, (const uint32_t *)pixels);
+}
+
+static int64_t sys_win_poll(int id, uint64_t event)
+{
+    if (!user_range(event, sizeof(struct flint_event)))
+        return -1;
+    return window_poll(id, proc_current()->pid, (struct flint_event *)event);
+}
+
+static int64_t sys_win_send(int id, uint64_t event)
+{
+    if (!user_range(event, sizeof(struct flint_event)))
+        return -1;
+    return window_send(id, (const struct flint_event *)event);
+}
+
+static int64_t sys_win_list(uint64_t address, int max)
+{
+    if (max < 0 || !user_range(address, (size_t)max * sizeof(struct flint_window_info)))
+        return -1;
+    return window_list((struct flint_window_info *)address, max);
+}
+
+static int64_t sys_win_blit(int id, uint64_t dest, int width, int height, uint64_t position)
+{
+    if (width <= 0 || height <= 0 || !user_range(dest, (size_t)width * height * 4))
+        return -1;
+    int x = (int)(int32_t)(position & 0xffffffff);
+    int y = (int)(int32_t)(position >> 32);
+    return window_blit(id, (uint32_t *)dest, width, height, x, y);
+}
+
 static int64_t invoke(struct interrupt_frame *f)
 {
     switch (f->rax) {
@@ -314,6 +368,24 @@ static int64_t invoke(struct interrupt_frame *f)
         return sys_tcp_recv((int)f->rdi, f->rsi, f->rdx);
     case SYS_TCP_CLOSE:
         return tcp_close((int)f->rdi, proc_current()->pid);
+    case SYS_TIME:
+        return (int64_t)clock_unix_time();
+    case SYS_RANDOM:
+        return sys_random(f->rdi, f->rsi);
+    case SYS_WIN_CREATE:
+        return sys_win_create(f->rdi, (int)f->rsi, (int)f->rdx);
+    case SYS_WIN_DESTROY:
+        return window_destroy((int)f->rdi, proc_current()->pid);
+    case SYS_WIN_PRESENT:
+        return sys_win_present((int)f->rdi, f->rsi);
+    case SYS_WIN_POLL:
+        return sys_win_poll((int)f->rdi, f->rsi);
+    case SYS_WIN_SEND:
+        return sys_win_send((int)f->rdi, f->rsi);
+    case SYS_WIN_LIST:
+        return sys_win_list(f->rdi, (int)f->rsi);
+    case SYS_WIN_BLIT:
+        return sys_win_blit((int)f->rdi, f->rsi, (int)f->rdx, (int)f->r10, f->r8);
     default:
         return -1;
     }

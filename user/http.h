@@ -1,0 +1,18 @@
+#pragma once
+
+#include "url.h"
+
+struct http_result {
+    int status;
+    char *body;
+    size_t body_length;
+    char content_type[64];
+    char location[URL_MAX];
+    char url[URL_MAX];
+    char error[160];
+};
+
+typedef void (*http_progress)(void *context, const char *message);
+
+bool http_fetch(const char *address, struct http_result *result, http_progress progress, void *context);
+void http_result_free(struct http_result *result);

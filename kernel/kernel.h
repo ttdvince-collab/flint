@@ -195,3 +195,19 @@ int64_t tcp_send(int socket, int owner, const void *data, size_t length);
 int64_t tcp_recv(int socket, int owner, void *buffer, size_t length);
 int tcp_close(int socket, int owner);
 void tcp_release_owner(int owner);
+
+void clock_init(void);
+uint64_t clock_unix_time(void);
+bool clock_has_rdrand(void);
+void entropy_add(uint64_t value);
+void random_fill(uint8_t *buffer, size_t length);
+
+int window_create(int owner, const char *title, int width, int height);
+int window_destroy(int id, int owner);
+void window_release_owner(int owner);
+int window_present(int id, int owner, const uint32_t *pixels);
+size_t window_pixel_bytes(int id);
+int window_poll(int id, int owner, struct flint_event *event);
+int window_send(int id, const struct flint_event *event);
+int window_list(struct flint_window_info *out, int max);
+int window_blit(int id, uint32_t *dest, int dest_width, int dest_height, int x, int y);

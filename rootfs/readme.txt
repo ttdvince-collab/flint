@@ -6,7 +6,8 @@ address spaces, and hosts this desktop as a normal user process.
 
 try these in the terminal:
   fetch          system info with the flint logo
-  web info.cern.ch   fetch a web page over http and render it as text
+  browser        open the web browser
+  web en.wikipedia.org/wiki/Linux   load a page over https into the terminal
   net            show the address dhcp gave this machine
   hello          a background program that prints every half second
   ls             list files

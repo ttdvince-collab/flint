@@ -131,6 +131,7 @@ void proc_exit(int code)
     }
     memset(current->files, 0, sizeof(current->files));
     tcp_release_owner(current->pid);
+    window_release_owner(current->pid);
     current->state = PROC_DEAD;
 }
 

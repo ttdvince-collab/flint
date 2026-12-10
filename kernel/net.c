@@ -391,6 +391,7 @@ void net_tick(void)
     while ((length = e1000_receive(receive_frame, sizeof(receive_frame))) > 0) {
         if (length < ETHERNET_HEADER)
             continue;
+        entropy_add(length ^ get32(receive_frame + length - 4));
         uint16_t type = get16(receive_frame + 12);
         if (type == ETHERTYPE_ARP)
             arp_receive(receive_frame + ETHERNET_HEADER, length - ETHERNET_HEADER);
