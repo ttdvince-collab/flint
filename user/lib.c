@@ -1,0 +1,269 @@
+#include "flint.h"
+
+#define HEAP_CHUNK (256 * 1024)
+#define MAX_ARGS 16
+
+int main(int argc, char **argv);
+
+int split_args(char *line, char **argv, int max)
+{
+    int argc = 0;
+    while (*line && argc < max) {
+        while (*line == ' ')
+            *line++ = 0;
+        if (!*line)
+            break;
+        argv[argc++] = line;
+        while (*line && *line != ' ')
+            line++;
+    }
+    return argc;
+}
+
+void _start(char *args)
+{
+    char *argv[MAX_ARGS + 1];
+    int argc = split_args(args, argv, MAX_ARGS);
+    argv[argc] = 0;
+    exit(main(argc, argv));
+}
+
+void exit(int code)
+{
+    syscall1(SYS_EXIT, code);
+    for (;;)
+        ;
+}
+
+long write(int fd, const void *buffer, size_t length)
+{
+    return syscall3(SYS_WRITE, fd, buffer, length);
+}
+
+long read(int fd, void *buffer, size_t length)
+{
+    return syscall3(SYS_READ, fd, buffer, length);
+}
+
+int open(const char *path, int flags)
+{
+    return (int)syscall2(SYS_OPEN, path, flags);
+}
+
+int close(int fd)
+{
+    return (int)syscall1(SYS_CLOSE, fd);
+}
+
+long readdir(int index, char *name, size_t size)
+{
+    return syscall3(SYS_READDIR, index, name, size);
+}
+
+int unlink(const char *path)
+{
+    return (int)syscall1(SYS_UNLINK, path);
+}
+
+int spawn(const char *path, const char *args)
+{
+    return (int)syscall2(SYS_SPAWN, path, args);
+}
+
+int wait(int pid)
+{
+    return (int)syscall1(SYS_WAIT, pid);
+}
+
+void yield(void)
+{
+    syscall0(SYS_YIELD);
+}
+
+void sleep_ms(uint64_t ms)
+{
+    syscall1(SYS_SLEEP, ms);
+}
+
+int getpid(void)
+{
+    return (int)syscall0(SYS_GETPID);
+}
+
+uint64_t uptime_ms(void)
+{
+    return (uint64_t)syscall0(SYS_UPTIME);
+}
+
+void fb_info(struct flint_fb_info *info)
+{
+    syscall1(SYS_FB_INFO, info);
+}
+
+void fb_present(const uint32_t *pixels, int x, int y, int w, int h)
+{
+    syscall5(SYS_FB_PRESENT, (long)pixels, x, y, w, h);
+}
+
+int poll_event(struct flint_event *event)
+{
+    return (int)syscall1(SYS_POLL_EVENT, event);
+}
+
+size_t console_read(char *buffer, size_t length, uint64_t *position)
+{
+    long count = syscall3(SYS_CONSOLE_READ, buffer, length, position);
+    return count > 0 ? (size_t)count : 0;
+}
+
+int proc_list(struct flint_proc_info *list, int max)
+{
+    return (int)syscall2(SYS_PROC_LIST, list, max);
+}
+
+void sysinfo(struct flint_sysinfo *info)
+{
+    syscall1(SYS_SYSINFO, info);
+}
+
+void net_info(struct flint_net_info *info)
+{
+    syscall1(SYS_NET_INFO, info);
+}
+
+int dns_resolve(const char *name, uint32_t *ip)
+{
+    return (int)syscall2(SYS_DNS_RESOLVE, name, ip);
+}
+
+int tcp_connect(uint32_t ip, uint16_t port)
+{
+    return (int)syscall2(SYS_TCP_CONNECT, ip, port);
+}
+
+int tcp_status(int socket)
+{
+    return (int)syscall1(SYS_TCP_STATUS, socket);
+}
+
+long tcp_send(int socket, const void *data, size_t length)
+{
+    return syscall3(SYS_TCP_SEND, socket, data, length);
+}
+
+long tcp_recv(int socket, void *buffer, size_t length)
+{
+    return syscall3(SYS_TCP_RECV, socket, buffer, length);
+}
+
+int tcp_close(int socket)
+{
+    return (int)syscall1(SYS_TCP_CLOSE, socket);
+}
+
+static bool wait_until(int (*check)(void *), void *context, uint64_t timeout_ms)
+{
+    uint64_t deadline = uptime_ms() + timeout_ms;
+    while (uptime_ms() < deadline) {
+        int result = check(context);
+        if (result)
+            return result > 0;
+        sleep_ms(20);
+    }
+    return false;
+}
+
+struct resolve_request {
+    const char *host;
+    uint32_t *ip;
+};
+
+static int check_resolved(void *context)
+{
+    struct resolve_request *request = context;
+    return dns_resolve(request->host, request->ip);
+}
+
+static int check_connected(void *context)
+{
+    int state = tcp_status(*(int *)context);
+    if (state == TCP_ESTABLISHED || state == TCP_CLOSE_WAIT)
+        return 1;
+    return state == TCP_SYN_SENT ? 0 : -1;
+}
+
+int tcp_open(const char *host, uint16_t port, uint32_t *ip)
+{
+    struct resolve_request request = { host, ip };
+    if (!wait_until(check_resolved, &request, 6000))
+        return -1;
+    int socket = tcp_connect(*ip, port);
+    if (socket < 0)
+        return -2;
+    if (!wait_until(check_connected, &socket, 8000)) {
+        tcp_close(socket);
+        return -3;
+    }
+    return socket;
+}
+
+bool tcp_send_all(int socket, const void *data, size_t length)
+{
+    const uint8_t *bytes = data;
+    while (length) {
+        long sent = tcp_send(socket, bytes, length);
+        if (sent == FLINT_AGAIN) {
+            sleep_ms(10);
+            continue;
+        }
+        if (sent < 0)
+            return false;
+        bytes += sent;
+        length -= (size_t)sent;
+    }
+    return true;
+}
+
+void format_ip(char *text, size_t size, uint32_t ip)
+{
+    format(text, size, "%u.%u.%u.%u", ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255);
+}
+
+void *malloc(size_t size)
+{
+    static uint8_t *chunk;
+    static size_t remaining;
+    size = (size + 15) & ~(size_t)15;
+    if (size > remaining) {
+        size_t request = size > HEAP_CHUNK ? size : HEAP_CHUNK;
+        chunk = (uint8_t *)syscall1(SYS_ALLOC, request);
+        if (!chunk) {
+            remaining = 0;
+            return 0;
+        }
+        remaining = request;
+    }
+    void *pointer = chunk;
+    chunk += size;
+    remaining -= size;
+    return pointer;
+}
+
+int printf(const char *fmt, ...)
+{
+    char buffer[1024];
+    va_list args;
+    va_start(args, fmt);
+    int length = vformat(buffer, sizeof(buffer), fmt, args);
+    va_end(args);
+    if (length > (int)sizeof(buffer) - 1)
+        length = sizeof(buffer) - 1;
+    write(1, buffer, (size_t)length);
+    return length;
+}
+
+void puts(const char *text)
+{
+    write(1, text, strlen(text));
+    write(1, "\n", 1);
+}

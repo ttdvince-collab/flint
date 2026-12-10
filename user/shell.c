@@ -1,0 +1,182 @@
+#include "shell.h"
+#include "terminal.h"
+
+#define MAX_ARGS 16
+
+static const char *const state_names[] = { "unused", "ready", "running", "sleeping", "waiting", "dead" };
+
+static void command_help(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    puts("commands: help ls cat write rm ps run net echo uptime clear");
+    puts("programs: fetch web hello crash");
+    puts("any program in bin/ can be started by name, for example: web example.com");
+}
+
+static void command_ls(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    char name[FLINT_NAME_MAX];
+    long size;
+    for (int i = 0; (size = readdir(i, name, sizeof(name))) >= 0; i++)
+        printf("  %-40s %ld bytes\n", name, size);
+}
+
+static void command_cat(int argc, char **argv)
+{
+    if (argc < 2) {
+        puts("usage: cat <file>");
+        return;
+    }
+    int fd = open(argv[1], 0);
+    if (fd < 0) {
+        printf("cat: %s: no such file\n", argv[1]);
+        return;
+    }
+    char buffer[512];
+    long count;
+    char last = '\n';
+    while ((count = read(fd, buffer, sizeof(buffer))) > 0) {
+        write(1, buffer, (size_t)count);
+        last = buffer[count - 1];
+    }
+    if (last != '\n')
+        write(1, "\n", 1);
+    close(fd);
+}
+
+static void command_write(int argc, char **argv)
+{
+    if (argc < 3) {
+        puts("usage: write <file> <text...>");
+        return;
+    }
+    int fd = open(argv[1], FLINT_O_CREATE);
+    if (fd < 0) {
+        printf("write: cannot open %s\n", argv[1]);
+        return;
+    }
+    for (int i = 2; i < argc; i++) {
+        write(fd, argv[i], strlen(argv[i]));
+        write(fd, i + 1 < argc ? " " : "\n", 1);
+    }
+    close(fd);
+    printf("wrote %s\n", argv[1]);
+}
+
+static void command_rm(int argc, char **argv)
+{
+    if (argc < 2 || unlink(argv[1]) < 0)
+        printf("rm: cannot remove %s\n", argc < 2 ? "(nothing)" : argv[1]);
+}
+
+static void command_ps(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    struct flint_proc_info list[32];
+    int count = proc_list(list, 32);
+    puts("  pid  state     name");
+    for (int i = 0; i < count; i++)
+        printf("  %-4d %-9s %s\n", list[i].pid, state_names[list[i].state], list[i].name);
+}
+
+static void command_echo(int argc, char **argv)
+{
+    for (int i = 1; i < argc; i++)
+        printf("%s%s", argv[i], i + 1 < argc ? " " : "");
+    puts("");
+}
+
+static void command_uptime(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    uint64_t seconds = uptime_ms() / 1000;
+    printf("up %luh %lum %lus\n", seconds / 3600, seconds / 60 % 60, seconds % 60);
+}
+
+static void command_clear(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    terminal_clear();
+}
+
+static void launch(int argc, char **argv)
+{
+    char path[FLINT_NAME_MAX];
+    char args[256];
+    size_t used = 0;
+    int has_slash = 0;
+    for (const char *c = argv[0]; *c; c++)
+        has_slash |= *c == '/';
+    format(path, sizeof(path), has_slash ? "%s" : "bin/%s", argv[0]);
+    args[0] = 0;
+    for (int i = 0; i < argc && used < sizeof(args); i++)
+        used += (size_t)format(args + used, sizeof(args) - used, i ? " %s" : "%s", argv[i]);
+    if (spawn(path, args) < 0)
+        printf("%s: command not found\n", argv[0]);
+}
+
+static void command_run(int argc, char **argv)
+{
+    if (argc < 2) {
+        puts("usage: run <program> [args...]");
+        return;
+    }
+    launch(argc - 1, argv + 1);
+}
+
+static void command_net(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    struct flint_net_info info;
+    char ip[16], gateway[16], dns[16];
+    net_info(&info);
+    if (!info.present) {
+        puts("net: no network card");
+        return;
+    }
+    format_ip(ip, sizeof(ip), info.ip);
+    format_ip(gateway, sizeof(gateway), info.gateway);
+    format_ip(dns, sizeof(dns), info.dns);
+    printf("mac %x:%x:%x:%x:%x:%x\n", info.mac[0], info.mac[1], info.mac[2], info.mac[3], info.mac[4], info.mac[5]);
+    if (info.configured)
+        printf("ip %s  gateway %s  dns %s\n", ip, gateway, dns);
+    else
+        puts("waiting for dhcp");
+}
+
+struct command {
+    const char *name;
+    void (*run)(int argc, char **argv);
+};
+
+static const struct command commands[] = {
+    { "help", command_help }, { "ls", command_ls },         { "cat", command_cat },
+    { "write", command_write }, { "rm", command_rm },       { "ps", command_ps },
+    { "echo", command_echo },   { "uptime", command_uptime }, { "clear", command_clear },
+    { "run", command_run },     { "net", command_net },
+};
+
+void shell_execute(const char *input)
+{
+    char line[256];
+    char *argv[MAX_ARGS];
+    str_copy(line, input, sizeof(line));
+    printf("\x1b[93mflint>\x1b[0m %s\n", line);
+    int argc = split_args(line, argv, MAX_ARGS);
+    if (!argc)
+        return;
+    for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++) {
+        if (!strcmp(argv[0], commands[i].name)) {
+            commands[i].run(argc, argv);
+            return;
+        }
+    }
+    launch(argc, argv);
+}

@@ -1,0 +1,114 @@
+#pragma once
+
+#include <stdint.h>
+
+#define FLINT_VERSION "0.1.0"
+
+enum flint_syscall {
+    SYS_EXIT,
+    SYS_WRITE,
+    SYS_READ,
+    SYS_OPEN,
+    SYS_CLOSE,
+    SYS_READDIR,
+    SYS_UNLINK,
+    SYS_SPAWN,
+    SYS_WAIT,
+    SYS_YIELD,
+    SYS_SLEEP,
+    SYS_GETPID,
+    SYS_UPTIME,
+    SYS_ALLOC,
+    SYS_FB_INFO,
+    SYS_FB_PRESENT,
+    SYS_POLL_EVENT,
+    SYS_CONSOLE_READ,
+    SYS_PROC_LIST,
+    SYS_SYSINFO,
+    SYS_NET_INFO,
+    SYS_DNS_RESOLVE,
+    SYS_TCP_CONNECT,
+    SYS_TCP_STATUS,
+    SYS_TCP_SEND,
+    SYS_TCP_RECV,
+    SYS_TCP_CLOSE,
+    SYS_COUNT
+};
+
+#define FLINT_AGAIN (-2)
+
+enum flint_tcp_state {
+    TCP_FREE,
+    TCP_SYN_SENT,
+    TCP_ESTABLISHED,
+    TCP_CLOSE_WAIT,
+    TCP_CLOSING,
+    TCP_RESET
+};
+
+struct flint_net_info {
+    uint8_t mac[6];
+    uint8_t present;
+    uint8_t configured;
+    uint32_t ip;
+    uint32_t netmask;
+    uint32_t gateway;
+    uint32_t dns;
+};
+
+#define FLINT_O_CREATE 1
+
+#define FLINT_NAME_MAX 64
+
+enum flint_event_type {
+    EVENT_NONE,
+    EVENT_KEY,
+    EVENT_MOUSE
+};
+
+enum flint_key {
+    KEY_UP = 0x100,
+    KEY_DOWN,
+    KEY_LEFT,
+    KEY_RIGHT
+};
+
+#define MOUSE_LEFT 1
+#define MOUSE_RIGHT 2
+#define MOUSE_MIDDLE 4
+
+struct flint_event {
+    int32_t type;
+    int32_t key;
+    int32_t dx;
+    int32_t dy;
+    int32_t buttons;
+};
+
+struct flint_fb_info {
+    uint32_t width;
+    uint32_t height;
+};
+
+enum flint_proc_state {
+    PROC_UNUSED,
+    PROC_READY,
+    PROC_RUNNING,
+    PROC_SLEEPING,
+    PROC_WAITING,
+    PROC_DEAD
+};
+
+struct flint_proc_info {
+    int32_t pid;
+    int32_t state;
+    char name[32];
+};
+
+struct flint_sysinfo {
+    uint64_t memory_total;
+    uint64_t memory_used;
+    uint64_t uptime_ms;
+    uint32_t process_count;
+    uint32_t file_count;
+};

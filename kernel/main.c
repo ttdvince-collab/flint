@@ -1,0 +1,97 @@
+#include <limine.h>
+
+#include "kernel.h"
+
+__attribute__((used, section(".limine_requests_start"))) static volatile LIMINE_REQUESTS_START_MARKER;
+
+__attribute__((used, section(".limine_requests"))) static volatile LIMINE_BASE_REVISION(3);
+
+__attribute__((used, section(".limine_requests"))) static volatile struct limine_framebuffer_request framebuffer_request = {
+    .id = LIMINE_FRAMEBUFFER_REQUEST,
+    .revision = 0,
+};
+
+__attribute__((used, section(".limine_requests"))) static volatile struct limine_module_request module_request = {
+    .id = LIMINE_MODULE_REQUEST,
+    .revision = 0,
+};
+
+__attribute__((used, section(".limine_requests_end"))) static volatile LIMINE_REQUESTS_END_MARKER;
+
+#define SPLASH_BACKGROUND 0xffffff
+#define HEAP_BYTES (32 * 1024 * 1024)
+
+static int draw_splash(void)
+{
+    struct surface *screen = fb_surface();
+    const struct flint_image *logo = &flint_logo_large;
+    int logo_y = screen->height / 2 - logo->height / 2 - 120;
+    if (logo_y < 16)
+        logo_y = 16;
+    gfx_fill(screen, 0, 0, screen->width, screen->height, SPLASH_BACKGROUND);
+    gfx_image(screen, (screen->width - logo->width) / 2, logo_y, logo);
+    int title_y = logo_y + logo->height + 12;
+    gfx_text(screen, (screen->width - 5 * FONT_WIDTH * 3) / 2, title_y, "flint", 0x111111, 3);
+    return title_y + FONT_HEIGHT * 3 + 20;
+}
+
+static void init_framebuffer(void)
+{
+    struct limine_framebuffer_response *response = framebuffer_request.response;
+    if (!response || response->framebuffer_count < 1)
+        panic("no framebuffer");
+    struct limine_framebuffer *fb = response->framebuffers[0];
+    if (fb->bpp != 32)
+        panic("framebuffer is %u bpp, need 32", fb->bpp);
+    fb_init(fb->address, fb->width, fb->height, fb->pitch);
+    console_init(draw_splash());
+    kprintf("flint %s booting, framebuffer %ux%u\n", FLINT_VERSION, (unsigned)fb->width, (unsigned)fb->height);
+}
+
+static void disable_smap(void)
+{
+    uint64_t cr4;
+    __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
+    cr4 &= ~(1ULL << 21);
+    __asm__ volatile("mov %0, %%cr4" : : "r"(cr4));
+}
+
+static void init_filesystem(void)
+{
+    struct limine_module_response *response = module_request.response;
+    if (!response || response->module_count < 1)
+        panic("initrd module missing");
+    struct limine_file *initrd = response->modules[0];
+    fs_init(initrd->address, initrd->size);
+    kprintf("fs: %d files loaded from initrd (%u KiB)\n", fs_count(), (unsigned)(initrd->size / 1024));
+}
+
+void kmain(void)
+{
+    serial_init();
+    if (!LIMINE_BASE_REVISION_SUPPORTED)
+        panic("limine base revision 3 not supported");
+    init_framebuffer();
+    disable_smap();
+    gdt_init();
+    idt_init();
+    pic_init();
+    pit_init(TIMER_HZ);
+    kprintf("cpu: gdt, tss, idt, pic and %u hz timer ready\n", TIMER_HZ);
+    pmm_init();
+    heap_init(HEAP_BYTES);
+    vmm_init();
+    kprintf("memory: %u MiB usable, %u MiB used after %u MiB heap\n", (unsigned)(pmm_total_bytes() >> 20),
+            (unsigned)(pmm_used_bytes() >> 20), HEAP_BYTES >> 20);
+    input_init();
+    kprintf("input: ps/2 keyboard and mouse enabled\n");
+    init_filesystem();
+    net_init();
+    proc_init();
+    int pid = proc_spawn("bin/desktop", "");
+    if (pid < 0)
+        panic("could not start bin/desktop");
+    kprintf("proc: started desktop as pid %d\n", pid);
+    for (;;)
+        __asm__ volatile("sti; hlt");
+}

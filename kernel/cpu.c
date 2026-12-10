@@ -1,0 +1,183 @@
+#include "kernel.h"
+
+struct __attribute__((packed)) tss {
+    uint32_t reserved0;
+    uint64_t rsp[3];
+    uint64_t reserved1;
+    uint64_t ist[7];
+    uint64_t reserved2;
+    uint16_t reserved3;
+    uint16_t iopb;
+};
+
+struct __attribute__((packed)) descriptor_pointer {
+    uint16_t limit;
+    uint64_t base;
+};
+
+struct __attribute__((packed)) idt_gate {
+    uint16_t offset_low;
+    uint16_t selector;
+    uint8_t ist;
+    uint8_t type;
+    uint16_t offset_mid;
+    uint32_t offset_high;
+    uint32_t reserved;
+};
+
+extern const uint64_t isr_stub_table[256];
+
+static uint64_t gdt[7];
+static struct tss tss;
+static struct idt_gate idt[256];
+static uint8_t double_fault_stack[16384] __attribute__((aligned(16)));
+static volatile uint64_t ticks;
+
+static const char *const exception_names[32] = {
+    "divide error", "debug", "nmi", "breakpoint", "overflow", "bound range", "invalid opcode",
+    "device not available", "double fault", "coprocessor overrun", "invalid tss", "segment not present",
+    "stack fault", "general protection", "page fault", "reserved", "x87 fault", "alignment check",
+    "machine check", "simd fault", "virtualization", "control protection",
+};
+
+void gdt_init(void)
+{
+    uint64_t base = (uint64_t)&tss;
+    uint64_t limit = sizeof(tss) - 1;
+    gdt[1] = 0x00af9a000000ffff;
+    gdt[2] = 0x00cf92000000ffff;
+    gdt[3] = 0x00cff2000000ffff;
+    gdt[4] = 0x00affa000000ffff;
+    gdt[5] = (limit & 0xffff) | ((base & 0xffffff) << 16) | (0x89ULL << 40) | (((limit >> 16) & 0xf) << 48) |
+             (((base >> 24) & 0xff) << 56);
+    gdt[6] = base >> 32;
+    tss.iopb = sizeof(tss);
+    tss.ist[0] = (uint64_t)(double_fault_stack + sizeof(double_fault_stack));
+    struct descriptor_pointer pointer = { sizeof(gdt) - 1, (uint64_t)gdt };
+    __asm__ volatile("lgdt %0\n"
+                     "pushq %1\n"
+                     "leaq 1f(%%rip), %%rax\n"
+                     "pushq %%rax\n"
+                     "lretq\n"
+                     "1:\n"
+                     "movw %w2, %%ds\n"
+                     "movw %w2, %%es\n"
+                     "movw %w2, %%ss\n"
+                     "movw %w2, %%fs\n"
+                     "movw %w2, %%gs\n"
+                     :
+                     : "m"(pointer), "i"(KERNEL_CODE), "r"(KERNEL_DATA)
+                     : "rax", "memory");
+    __asm__ volatile("ltr %w0" : : "r"(TSS_SELECTOR));
+}
+
+void tss_set_kernel_stack(uint64_t top)
+{
+    tss.rsp[0] = top;
+}
+
+static void idt_set(int vector, uint64_t handler, uint8_t type, uint8_t ist)
+{
+    idt[vector] = (struct idt_gate){
+        .offset_low = handler & 0xffff,
+        .selector = KERNEL_CODE,
+        .ist = ist,
+        .type = type,
+        .offset_mid = (handler >> 16) & 0xffff,
+        .offset_high = handler >> 32,
+    };
+}
+
+void idt_init(void)
+{
+    for (int vector = 0; vector < 256; vector++)
+        idt_set(vector, isr_stub_table[vector], 0x8e, vector == 8 ? 1 : 0);
+    idt_set(0x80, isr_stub_table[0x80], 0xee, 0);
+    struct descriptor_pointer pointer = { sizeof(idt) - 1, (uint64_t)idt };
+    __asm__ volatile("lidt %0" : : "m"(pointer));
+}
+
+void pic_init(void)
+{
+    outb(0x20, 0x11);
+    outb(0xa0, 0x11);
+    outb(0x21, 0x20);
+    outb(0xa1, 0x28);
+    outb(0x21, 0x04);
+    outb(0xa1, 0x02);
+    outb(0x21, 0x01);
+    outb(0xa1, 0x01);
+    outb(0x21, 0xf8);
+    outb(0xa1, 0xef);
+}
+
+void pic_eoi(int irq)
+{
+    if (irq >= 8)
+        outb(0xa0, 0x20);
+    outb(0x20, 0x20);
+}
+
+void pit_init(uint32_t hz)
+{
+    uint32_t divisor = 1193182 / hz;
+    outb(0x43, 0x36);
+    outb(0x40, divisor & 0xff);
+    outb(0x40, divisor >> 8);
+}
+
+uint64_t timer_ticks(void)
+{
+    return ticks;
+}
+
+uint64_t uptime_ms(void)
+{
+    return ticks * 1000 / TIMER_HZ;
+}
+
+static struct interrupt_frame *handle_exception(struct interrupt_frame *frame)
+{
+    const char *name = frame->vector < 32 && exception_names[frame->vector] ? exception_names[frame->vector] : "unknown";
+    if ((frame->cs & 3) == 3) {
+        struct process *process = proc_current();
+        kprintf("flint: process %d (%s) killed: %s at %p, error %x, cr2 %p\n", process->pid, process->name, name,
+                (void *)frame->rip, (unsigned)frame->error_code, (void *)read_cr2());
+        proc_exit(-1);
+        return proc_schedule(frame);
+    }
+    panic("%s at %p error %x cr2 %p", name, (void *)frame->rip, (unsigned)frame->error_code, (void *)read_cr2());
+}
+
+struct interrupt_frame *interrupt_dispatch(struct interrupt_frame *frame)
+{
+    switch (frame->vector) {
+    case 0 ... 31:
+        return handle_exception(frame);
+    case 32:
+        ticks++;
+        pic_eoi(0);
+        net_tick();
+        proc_wake_sleepers();
+        if (ticks % 10 == 0)
+            return proc_schedule(frame);
+        return frame;
+    case 33:
+        keyboard_irq();
+        pic_eoi(1);
+        return frame;
+    case 44:
+        mouse_irq();
+        pic_eoi(12);
+        return frame;
+    case 39:
+    case 47:
+        return frame;
+    case 0x80:
+        return syscall_dispatch(frame);
+    default:
+        if (frame->vector >= 32 && frame->vector < 48)
+            pic_eoi((int)frame->vector - 32);
+        return frame;
+    }
+}

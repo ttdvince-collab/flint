@@ -1,0 +1,329 @@
+#include "kernel.h"
+
+#define MAX_ALLOC (64ULL * 1024 * 1024)
+
+static bool reschedule;
+
+static bool user_range(uint64_t address, size_t length)
+{
+    if (address + length < address || address + length > USER_TOP)
+        return false;
+    uint64_t space = proc_current()->space;
+    for (uint64_t page = address & ~0xfffULL; page < address + length; page += PAGE_SIZE)
+        if (!vmm_translate(space, page))
+            return false;
+    return true;
+}
+
+static bool user_string(uint64_t address, char *out, size_t size)
+{
+    for (size_t i = 0; i < size; i++) {
+        if (!user_range(address + i, 1))
+            return false;
+        out[i] = ((const char *)address)[i];
+        if (!out[i])
+            return true;
+    }
+    return false;
+}
+
+static struct open_file *file_for(int fd)
+{
+    if (fd < 3 || fd >= MAX_FILES)
+        return 0;
+    struct open_file *file = &proc_current()->files[fd];
+    return file->node ? file : 0;
+}
+
+static int64_t sys_exit(int code)
+{
+    proc_exit(code);
+    reschedule = true;
+    return 0;
+}
+
+static int64_t sys_write(int fd, uint64_t buffer, size_t length)
+{
+    if (!user_range(buffer, length))
+        return -1;
+    if (fd == 1 || fd == 2) {
+        console_write((const char *)buffer, length);
+        return (int64_t)length;
+    }
+    struct open_file *file = file_for(fd);
+    if (!file)
+        return -1;
+    size_t written = fs_write(file->node, file->offset, (const void *)buffer, length);
+    file->offset += written;
+    return (int64_t)written;
+}
+
+static int64_t sys_read(int fd, uint64_t buffer, size_t length)
+{
+    struct open_file *file = file_for(fd);
+    if (!file || !user_range(buffer, length))
+        return -1;
+    size_t count = fs_read(file->node, file->offset, (void *)buffer, length);
+    file->offset += count;
+    return (int64_t)count;
+}
+
+static int64_t sys_open(uint64_t path_address, int flags)
+{
+    char path[FLINT_NAME_MAX];
+    if (!user_string(path_address, path, sizeof(path)))
+        return -1;
+    struct process *process = proc_current();
+    int fd = 3;
+    while (fd < MAX_FILES && process->files[fd].node)
+        fd++;
+    if (fd == MAX_FILES)
+        return -1;
+    struct file_node *node = (flags & FLINT_O_CREATE) ? fs_create(path) : fs_find(path);
+    if (!node)
+        return -1;
+    if (flags & FLINT_O_CREATE)
+        fs_truncate(node);
+    process->files[fd] = (struct open_file){ node, 0 };
+    return fd;
+}
+
+static int64_t sys_close(int fd)
+{
+    struct open_file *file = file_for(fd);
+    if (!file)
+        return -1;
+    file->node = 0;
+    return 0;
+}
+
+static int64_t sys_readdir(int index, uint64_t name, size_t size)
+{
+    struct file_node *node = fs_entry(index);
+    if (!node || !user_range(name, size) || !size)
+        return -1;
+    str_copy((char *)name, node->name, size);
+    return (int64_t)node->size;
+}
+
+static int64_t sys_unlink(uint64_t path_address)
+{
+    char path[FLINT_NAME_MAX];
+    if (!user_string(path_address, path, sizeof(path)))
+        return -1;
+    struct file_node *node = fs_find(path);
+    if (!node || proc_file_in_use(node))
+        return -1;
+    return fs_unlink(path) ? 0 : -1;
+}
+
+static int64_t sys_spawn(uint64_t path_address, uint64_t args_address)
+{
+    char path[FLINT_NAME_MAX];
+    char args[ARGS_MAX];
+    if (!user_string(path_address, path, sizeof(path)))
+        return -1;
+    if (!args_address)
+        args[0] = 0;
+    else if (!user_string(args_address, args, sizeof(args)))
+        return -1;
+    return proc_spawn(path, args);
+}
+
+static int64_t sys_wait(int pid)
+{
+    int result = proc_wait(pid);
+    reschedule = proc_current()->state == PROC_WAITING;
+    return result;
+}
+
+static int64_t sys_sleep(uint64_t ms)
+{
+    proc_sleep(ms);
+    reschedule = true;
+    return 0;
+}
+
+static int64_t sys_alloc(size_t size)
+{
+    struct process *process = proc_current();
+    size = (size + PAGE_SIZE - 1) & ~(size_t)(PAGE_SIZE - 1);
+    if (!size || size > MAX_ALLOC || !vmm_map_fresh(process->space, process->heap_end, size))
+        return 0;
+    uint64_t address = process->heap_end;
+    process->heap_end += size;
+    return (int64_t)address;
+}
+
+static int64_t sys_fb_info(uint64_t address)
+{
+    if (!user_range(address, sizeof(struct flint_fb_info)))
+        return -1;
+    struct surface *screen = fb_surface();
+    *(struct flint_fb_info *)address = (struct flint_fb_info){ (uint32_t)screen->width, (uint32_t)screen->height };
+    return 0;
+}
+
+static int64_t sys_fb_present(uint64_t pixels, int x, int y, int w, int h)
+{
+    struct surface *screen = fb_surface();
+    if (!user_range(pixels, (size_t)screen->width * screen->height * 4))
+        return -1;
+    if (x < 0) {
+        w += x;
+        x = 0;
+    }
+    if (y < 0) {
+        h += y;
+        y = 0;
+    }
+    if (x + w > screen->width)
+        w = screen->width - x;
+    if (y + h > screen->height)
+        h = screen->height - y;
+    if (w <= 0 || h <= 0)
+        return 0;
+    console_detach();
+    fb_blit_user((const uint32_t *)pixels, x, y, w, h);
+    return 0;
+}
+
+static int64_t sys_poll_event(uint64_t address)
+{
+    if (!user_range(address, sizeof(struct flint_event)))
+        return -1;
+    return input_poll((struct flint_event *)address);
+}
+
+static int64_t sys_console_read(uint64_t buffer, size_t length, uint64_t position)
+{
+    if (!user_range(buffer, length) || !user_range(position, sizeof(uint64_t)))
+        return -1;
+    return (int64_t)console_read((char *)buffer, length, (uint64_t *)position);
+}
+
+static int64_t sys_proc_list(uint64_t address, int max)
+{
+    if (max < 0 || !user_range(address, (size_t)max * sizeof(struct flint_proc_info)))
+        return -1;
+    return proc_list((struct flint_proc_info *)address, max);
+}
+
+static int64_t sys_sysinfo(uint64_t address)
+{
+    if (!user_range(address, sizeof(struct flint_sysinfo)))
+        return -1;
+    *(struct flint_sysinfo *)address = (struct flint_sysinfo){
+        .memory_total = pmm_total_bytes(),
+        .memory_used = pmm_used_bytes(),
+        .uptime_ms = uptime_ms(),
+        .process_count = (uint32_t)proc_count(),
+        .file_count = (uint32_t)fs_count(),
+    };
+    return 0;
+}
+
+static int64_t sys_net_info(uint64_t address)
+{
+    if (!user_range(address, sizeof(struct flint_net_info)))
+        return -1;
+    net_info((struct flint_net_info *)address);
+    return 0;
+}
+
+static int64_t sys_dns_resolve(uint64_t name_address, uint64_t ip_address)
+{
+    char name[FLINT_NAME_MAX];
+    uint32_t ip = 0;
+    if (!user_string(name_address, name, sizeof(name)) || !user_range(ip_address, sizeof(uint32_t)))
+        return -1;
+    int result = net_resolve(name, &ip);
+    *(uint32_t *)ip_address = ip;
+    return result;
+}
+
+static int64_t sys_tcp_send(int socket, uint64_t buffer, size_t length)
+{
+    if (!user_range(buffer, length))
+        return -1;
+    return tcp_send(socket, proc_current()->pid, (const void *)buffer, length);
+}
+
+static int64_t sys_tcp_recv(int socket, uint64_t buffer, size_t length)
+{
+    if (!user_range(buffer, length))
+        return -1;
+    return tcp_recv(socket, proc_current()->pid, (void *)buffer, length);
+}
+
+static int64_t invoke(struct interrupt_frame *f)
+{
+    switch (f->rax) {
+    case SYS_EXIT:
+        return sys_exit((int)f->rdi);
+    case SYS_WRITE:
+        return sys_write((int)f->rdi, f->rsi, f->rdx);
+    case SYS_READ:
+        return sys_read((int)f->rdi, f->rsi, f->rdx);
+    case SYS_OPEN:
+        return sys_open(f->rdi, (int)f->rsi);
+    case SYS_CLOSE:
+        return sys_close((int)f->rdi);
+    case SYS_READDIR:
+        return sys_readdir((int)f->rdi, f->rsi, f->rdx);
+    case SYS_UNLINK:
+        return sys_unlink(f->rdi);
+    case SYS_SPAWN:
+        return sys_spawn(f->rdi, f->rsi);
+    case SYS_WAIT:
+        return sys_wait((int)f->rdi);
+    case SYS_YIELD:
+        reschedule = true;
+        return 0;
+    case SYS_SLEEP:
+        return sys_sleep(f->rdi);
+    case SYS_GETPID:
+        return proc_current()->pid;
+    case SYS_UPTIME:
+        return (int64_t)uptime_ms();
+    case SYS_ALLOC:
+        return sys_alloc(f->rdi);
+    case SYS_FB_INFO:
+        return sys_fb_info(f->rdi);
+    case SYS_FB_PRESENT:
+        return sys_fb_present(f->rdi, (int)f->rsi, (int)f->rdx, (int)f->r10, (int)f->r8);
+    case SYS_POLL_EVENT:
+        return sys_poll_event(f->rdi);
+    case SYS_CONSOLE_READ:
+        return sys_console_read(f->rdi, f->rsi, f->rdx);
+    case SYS_PROC_LIST:
+        return sys_proc_list(f->rdi, (int)f->rsi);
+    case SYS_SYSINFO:
+        return sys_sysinfo(f->rdi);
+    case SYS_NET_INFO:
+        return sys_net_info(f->rdi);
+    case SYS_DNS_RESOLVE:
+        return sys_dns_resolve(f->rdi, f->rsi);
+    case SYS_TCP_CONNECT:
+        return tcp_connect((uint32_t)f->rdi, (uint16_t)f->rsi, proc_current()->pid);
+    case SYS_TCP_STATUS:
+        return tcp_status((int)f->rdi, proc_current()->pid);
+    case SYS_TCP_SEND:
+        return sys_tcp_send((int)f->rdi, f->rsi, f->rdx);
+    case SYS_TCP_RECV:
+        return sys_tcp_recv((int)f->rdi, f->rsi, f->rdx);
+    case SYS_TCP_CLOSE:
+        return tcp_close((int)f->rdi, proc_current()->pid);
+    default:
+        return -1;
+    }
+}
+
+struct interrupt_frame *syscall_dispatch(struct interrupt_frame *frame)
+{
+    reschedule = false;
+    frame->rax = (uint64_t)invoke(frame);
+    if (reschedule)
+        return proc_schedule(frame);
+    return frame;
+}

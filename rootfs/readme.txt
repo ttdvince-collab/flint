@@ -1,0 +1,15 @@
+welcome to flint.
+
+flint is a small x86_64 kernel written in c. it boots with limine,
+draws to the framebuffer, runs programs in ring 3 with their own
+address spaces, and hosts this desktop as a normal user process.
+
+try these in the terminal:
+  fetch          system info with the flint logo
+  web info.cern.ch   fetch a web page over http and render it as text
+  net            show the address dhcp gave this machine
+  hello          a background program that prints every half second
+  ls             list files
+  write note.txt anything you like
+  cat note.txt
+  ps             list processes

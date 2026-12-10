@@ -1,0 +1,197 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include <flint/abi.h>
+#include <flint/common.h>
+
+#define PAGE_SIZE 4096
+#define KERNEL_CODE 0x08
+#define KERNEL_DATA 0x10
+#define USER_DATA 0x1b
+#define USER_CODE 0x23
+#define TSS_SELECTOR 0x28
+#define TIMER_HZ 1000
+#define USER_TOP 0x0000800000000000ULL
+
+struct interrupt_frame {
+    uint64_t r15, r14, r13, r12, r11, r10, r9, r8;
+    uint64_t rbp, rdi, rsi, rdx, rcx, rbx, rax;
+    uint64_t vector, error_code;
+    uint64_t rip, cs, rflags, rsp, ss;
+};
+
+static inline void outb(uint16_t port, uint8_t value)
+{
+    __asm__ volatile("outb %0, %1" : : "a"(value), "Nd"(port));
+}
+
+static inline uint8_t inb(uint16_t port)
+{
+    uint8_t value;
+    __asm__ volatile("inb %1, %0" : "=a"(value) : "Nd"(port));
+    return value;
+}
+
+static inline void outl(uint16_t port, uint32_t value)
+{
+    __asm__ volatile("outl %0, %1" : : "a"(value), "Nd"(port));
+}
+
+static inline uint32_t inl(uint16_t port)
+{
+    uint32_t value;
+    __asm__ volatile("inl %1, %0" : "=a"(value) : "Nd"(port));
+    return value;
+}
+
+static inline uint64_t read_cr2(void)
+{
+    uint64_t value;
+    __asm__ volatile("mov %%cr2, %0" : "=r"(value));
+    return value;
+}
+
+static inline uint64_t read_cr3(void)
+{
+    uint64_t value;
+    __asm__ volatile("mov %%cr3, %0" : "=r"(value));
+    return value;
+}
+
+static inline void write_cr3(uint64_t value)
+{
+    __asm__ volatile("mov %0, %%cr3" : : "r"(value) : "memory");
+}
+
+void serial_init(void);
+void serial_write(const char *text, size_t length);
+
+void fb_init(void *address, uint64_t width, uint64_t height, uint64_t pitch);
+struct surface *fb_surface(void);
+void fb_blit_user(const uint32_t *pixels, int x, int y, int w, int h);
+void console_init(int top);
+void console_write(const char *text, size_t length);
+void console_detach(void);
+size_t console_read(char *buffer, size_t length, uint64_t *position);
+void kprintf(const char *fmt, ...);
+__attribute__((noreturn)) void panic(const char *fmt, ...);
+
+void gdt_init(void);
+void tss_set_kernel_stack(uint64_t top);
+void idt_init(void);
+void pic_init(void);
+void pic_eoi(int irq);
+void pit_init(uint32_t hz);
+uint64_t timer_ticks(void);
+uint64_t uptime_ms(void);
+
+void pmm_init(void);
+uint64_t pmm_alloc(void);
+uint64_t pmm_alloc_contiguous(size_t pages);
+void pmm_free(uint64_t phys);
+uint64_t pmm_total_bytes(void);
+uint64_t pmm_used_bytes(void);
+void *phys_to_virt(uint64_t phys);
+
+#define PTE_PRESENT 1ULL
+#define PTE_WRITE 2ULL
+#define PTE_USER 4ULL
+
+void vmm_init(void);
+uint64_t vmm_create_space(void);
+void vmm_destroy_space(uint64_t space);
+bool vmm_map(uint64_t space, uint64_t virt, uint64_t phys, uint64_t flags);
+uint64_t vmm_translate(uint64_t space, uint64_t virt);
+bool vmm_map_fresh(uint64_t space, uint64_t virt, size_t length);
+bool vmm_copy_out(uint64_t space, uint64_t virt, const void *src, size_t length);
+bool vmm_copy_in(uint64_t space, void *dest, uint64_t virt, size_t length);
+
+void heap_init(size_t bytes);
+void *kmalloc(size_t size);
+void *kzalloc(size_t size);
+void kfree(void *pointer);
+
+void input_init(void);
+void keyboard_irq(void);
+void mouse_irq(void);
+bool input_poll(struct flint_event *event);
+
+struct file_node {
+    char name[FLINT_NAME_MAX];
+    uint8_t *data;
+    size_t size;
+    size_t capacity;
+    struct file_node *next;
+};
+
+void fs_init(const void *archive, size_t size);
+struct file_node *fs_find(const char *name);
+struct file_node *fs_create(const char *name);
+bool fs_unlink(const char *name);
+struct file_node *fs_entry(int index);
+int fs_count(void);
+size_t fs_read(struct file_node *node, size_t offset, void *buffer, size_t length);
+size_t fs_write(struct file_node *node, size_t offset, const void *buffer, size_t length);
+void fs_truncate(struct file_node *node);
+
+bool elf_load(uint64_t space, const uint8_t *image, size_t size, uint64_t *entry, uint64_t *end);
+
+#define MAX_FILES 16
+
+struct open_file {
+    struct file_node *node;
+    size_t offset;
+};
+
+struct process {
+    int pid;
+    enum flint_proc_state state;
+    char name[32];
+    uint64_t space;
+    uint8_t *kernel_stack;
+    struct interrupt_frame *frame;
+    uint64_t wake_tick;
+    int wait_pid;
+    uint64_t heap_end;
+    struct open_file files[MAX_FILES];
+};
+
+void proc_init(void);
+#define ARGS_MAX 256
+
+int proc_spawn(const char *path, const char *args);
+struct process *proc_current(void);
+struct interrupt_frame *proc_schedule(struct interrupt_frame *frame);
+void proc_exit(int code);
+void proc_sleep(uint64_t ms);
+int proc_wait(int pid);
+void proc_wake_sleepers(void);
+int proc_list(struct flint_proc_info *out, int max);
+int proc_count(void);
+bool proc_file_in_use(struct file_node *node);
+
+struct interrupt_frame *syscall_dispatch(struct interrupt_frame *frame);
+
+uint32_t pci_read(uint8_t bus, uint8_t slot, uint8_t func, uint8_t offset);
+void pci_write(uint8_t bus, uint8_t slot, uint8_t func, uint8_t offset, uint32_t value);
+bool pci_find(uint16_t vendor, uint16_t device, uint8_t *bus, uint8_t *slot, uint8_t *func);
+void *vmm_map_mmio(uint64_t phys, size_t length);
+
+bool e1000_init(uint8_t mac[6]);
+void e1000_send(const void *frame, size_t length);
+size_t e1000_receive(void *buffer, size_t size);
+
+void net_init(void);
+void net_tick(void);
+void net_info(struct flint_net_info *info);
+int net_resolve(const char *name, uint32_t *ip);
+
+int tcp_connect(uint32_t ip, uint16_t port, int owner);
+int tcp_status(int socket, int owner);
+int64_t tcp_send(int socket, int owner, const void *data, size_t length);
+int64_t tcp_recv(int socket, int owner, void *buffer, size_t length);
+int tcp_close(int socket, int owner);
+void tcp_release_owner(int owner);
