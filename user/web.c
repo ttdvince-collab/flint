@@ -14,7 +14,7 @@ static const char *style_color(int style)
 {
     if (style & STYLE_LINK)
         return "\x1b[94m";
-    if (style & (STYLE_HEADING | STYLE_H1 | STYLE_H2))
+    if (style & STYLE_HEADING)
         return "\x1b[93m";
     if (style & STYLE_BOLD)
         return "\x1b[97m";

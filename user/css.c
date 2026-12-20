@@ -97,13 +97,6 @@ static bool contains(const char *text, const char *needle)
     return false;
 }
 
-static bool declarations_hide(const char *start, const char *end)
-{
-    static char text[COMPACT_MAX];
-    compact(start, end, text);
-    return contains(text, "display:none") || contains(text, "visibility:hidden");
-}
-
 static bool read_name(const char **p, const char *end, char *out, size_t size)
 {
     size_t used = 0;
@@ -123,6 +116,12 @@ static bool parse_compound(const char **cursor, const char *end, struct css_comp
     if (p < end && is_name(*p) && !read_name(&p, end, out->tag, sizeof(out->tag)))
         return false;
     while (p < end && !is_space(*p) && *p != '>') {
+        if (*p == ':' && (!strncmp(p, ":link", 5) || !strncmp(p, ":visited", 8) || !strncmp(p, ":any-link", 9))) {
+            p++;
+            while (p < end && is_name(*p))
+                p++;
+            continue;
+        }
         char kind = *p++;
         if (kind == '#') {
             if (out->id[0] || !read_name(&p, end, out->id, sizeof(out->id)))
@@ -151,34 +150,478 @@ static bool parse_selector(const char *start, const char *end, struct css_select
         if (out->part_count == CSS_PARTS || !parse_compound(&p, end, &out->parts[out->part_count++]))
             return false;
     }
-    if (out->part_count != 1)
-        return out->part_count > 1;
-    const struct css_compound *only = &out->parts[0];
-    if (!only->id[0] && !only->class_count)
-        return strcmp(only->tag, "html") && strcmp(only->tag, "body") && strcmp(only->tag, "main");
+    return out->part_count > 0;
+}
+
+
+static const struct {
+    const char *name;
+    int color;
+} named_colors[] = {
+    { "black", 0x000000 },   { "white", 0xffffff },   { "red", 0xff0000 },       { "green", 0x008000 },
+    { "blue", 0x0000ff },    { "gray", 0x808080 },    { "grey", 0x808080 },      { "silver", 0xc0c0c0 },
+    { "navy", 0x000080 },    { "orange", 0xffa500 },  { "purple", 0x800080 },    { "yellow", 0xffff00 },
+    { "maroon", 0x800000 },  { "teal", 0x008080 },    { "olive", 0x808000 },     { "lime", 0x00ff00 },
+    { "aqua", 0x00ffff },    { "fuchsia", 0xff00ff }, { "darkgray", 0xa9a9a9 },  { "lightgray", 0xd3d3d3 },
+    { "whitesmoke", 0xf5f5f5 }, { "gainsboro", 0xdcdcdc }, { "dimgray", 0x696969 }, { "darkblue", 0x00008b },
+    { "darkred", 0x8b0000 }, { "darkgreen", 0x006400 }, { "steelblue", 0x4682b4 }, { "royalblue", 0x4169e1 },
+    { "crimson", 0xdc143c }, { "tomato", 0xff6347 }, { "gold", 0xffd700 },       { "beige", 0xf5f5dc },
+    { "ivory", 0xfffff0 },   { "linen", 0xfaf0e6 },   { "snow", 0xfffafa },      { "aliceblue", 0xf0f8ff },
+};
+
+struct value {
+    char text[96];
+};
+
+static int digit(char c)
+{
+    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+}
+
+static bool parse_number(const char **p, int *hundredths)
+{
+    const char *c = *p;
+    bool negative = *c == '-';
+    c += *c == '-' || *c == '+';
+    int whole = 0;
+    int fraction = 0;
+    int places = 0;
+    bool any = false;
+    while (*c >= '0' && *c <= '9') {
+        whole = whole * 10 + (*c++ - '0');
+        any = true;
+    }
+    if (*c == '.') {
+        c++;
+        while (*c >= '0' && *c <= '9') {
+            if (places < 2) {
+                fraction = fraction * 10 + (*c - '0');
+                places++;
+            }
+            c++;
+            any = true;
+        }
+    }
+    while (places < 2) {
+        fraction *= 10;
+        places++;
+    }
+    if (!any)
+        return false;
+    *hundredths = (whole * 100 + fraction) * (negative ? -1 : 1);
+    *p = c;
     return true;
 }
 
-static void add_rules(struct css *css, const char *start, const char *end)
+static int parse_length(const char *text, bool font)
 {
+    int hundredths;
+    const char *p = text;
+    if (!parse_number(&p, &hundredths))
+        return CSS_UNSET;
+    if (!strncmp(p, "px", 2) || !*p || *p == ' ')
+        return hundredths / 100;
+    if (!strncmp(p, "pt", 2))
+        return hundredths * 4 / 300;
+    if (!strncmp(p, "rem", 3))
+        return hundredths * 16 / 100;
+    if (!strncmp(p, "em", 2))
+        return font ? -hundredths : hundredths * 16 / 100;
+    if (*p == '%')
+        return font ? -hundredths / 100 : CSS_UNSET;
+    return CSS_UNSET;
+}
+
+static int parse_hex_color(const char *text)
+{
+    int length = 0;
+    while (digit(text[length]) >= 0)
+        length++;
+    if (length == 3 || length == 4) {
+        int r = digit(text[0]), g = digit(text[1]), b = digit(text[2]);
+        if (length == 4 && digit(text[3]) < 8)
+            return CSS_TRANSPARENT;
+        return (r * 17) << 16 | (g * 17) << 8 | b * 17;
+    }
+    if (length == 6 || length == 8) {
+        int value = 0;
+        for (int i = 0; i < 6; i++)
+            value = value << 4 | digit(text[i]);
+        if (length == 8 && digit(text[6]) < 8)
+            return CSS_TRANSPARENT;
+        return value;
+    }
+    return CSS_UNSET;
+}
+
+static int parse_rgb(const char *text)
+{
+    const char *p = text;
+    int channels[4] = { 0, 0, 0, 100 };
+    for (int i = 0; i < 4; i++) {
+        while (*p == ' ' || *p == ',' || *p == '/')
+            p++;
+        int hundredths;
+        if (!parse_number(&p, &hundredths))
+            break;
+        if (*p == '%') {
+            hundredths = i < 3 ? hundredths * 255 / 100 : hundredths;
+            p++;
+        } else if (i == 3) {
+            hundredths *= 100;
+        }
+        channels[i] = hundredths / 100;
+    }
+    if (channels[3] < 50)
+        return CSS_TRANSPARENT;
+    for (int i = 0; i < 3; i++)
+        channels[i] = channels[i] < 0 ? 0 : channels[i] > 255 ? 255 : channels[i];
+    return channels[0] << 16 | channels[1] << 8 | channels[2];
+}
+
+static int parse_color(const char *text)
+{
+    if (*text == '#')
+        return parse_hex_color(text + 1);
+    if (!strncmp(text, "rgb", 3)) {
+        const char *open = text;
+        while (*open && *open != '(')
+            open++;
+        return *open ? parse_rgb(open + 1) : CSS_UNSET;
+    }
+    if (!strncmp(text, "transparent", 11))
+        return CSS_TRANSPARENT;
+    for (size_t i = 0; i < sizeof(named_colors) / sizeof(named_colors[0]); i++) {
+        size_t length = strlen(named_colors[i].name);
+        if (!strncmp(text, named_colors[i].name, length) && !is_name(text[length]))
+            return named_colors[i].color;
+    }
+    return CSS_UNSET;
+}
+
+int css_color(const char *text)
+{
+    char lowered[64];
+    size_t i = 0;
+    for (; text[i] && i + 1 < sizeof(lowered); i++)
+        lowered[i] = lower(text[i]);
+    lowered[i] = 0;
+    int color = parse_color(lowered);
+    return color == CSS_TRANSPARENT ? CSS_UNSET : color;
+}
+
+static int first_color(const char *text)
+{
+    for (const char *p = text; *p;) {
+        while (*p == ' ')
+            p++;
+        if (!strncmp(p, "url(", 4) || !strncmp(p, "linear-gradient", 15) || !strncmp(p, "radial-gradient", 15))
+            return CSS_UNSET;
+        int color = parse_color(p);
+        if (color != CSS_UNSET)
+            return color;
+        int depth = 0;
+        while (*p && (depth || *p != ' ')) {
+            depth += *p == '(' ? 1 : *p == ')' ? -1 : 0;
+            p++;
+        }
+    }
+    return CSS_UNSET;
+}
+
+static int split_values(const char *text, char parts[4][32])
+{
+    int count = 0;
+    for (const char *p = text; *p && count < 4;) {
+        while (*p == ' ')
+            p++;
+        if (!*p)
+            break;
+        int used = 0;
+        while (*p && *p != ' ') {
+            if (used < 31)
+                parts[count][used++] = *p;
+            p++;
+        }
+        parts[count++][used] = 0;
+    }
+    return count;
+}
+
+static int clamp_spacing(int value)
+{
+    return value == CSS_UNSET ? CSS_UNSET : value < 0 ? 0 : value > 120 ? 120 : value;
+}
+
+static void set(struct css_style *style, enum css_property property, int value)
+{
+    if (value != CSS_UNSET)
+        style->values[property] = value;
+}
+
+static void apply_box(struct css_style *style, const char *value, enum css_property top, enum css_property bottom,
+                      enum css_property left, bool margin)
+{
+    char parts[4][32];
+    int count = split_values(value, parts);
+    if (!count)
+        return;
+    const char *sides[4];
+    sides[0] = parts[0];
+    sides[1] = count > 1 ? parts[1] : parts[0];
+    sides[2] = count > 2 ? parts[2] : parts[0];
+    sides[3] = count > 3 ? parts[3] : sides[1];
+    set(style, top, clamp_spacing(parse_length(sides[0], false)));
+    set(style, bottom, clamp_spacing(parse_length(sides[2], false)));
+    set(style, left, clamp_spacing(parse_length(sides[3], false)));
+    if (margin)
+        style->values[PROP_CENTERED] = !strcmp(sides[1], "auto") && !strcmp(sides[3], "auto");
+}
+
+static int font_size(const char *value)
+{
+    static const struct {
+        const char *name;
+        int size;
+    } keywords[] = { { "xx-small", 9 }, { "x-small", 10 }, { "small", 13 },    { "medium", 16 },
+                     { "large", 18 },   { "x-large", 24 }, { "xx-large", 32 }, { "smaller", -83 },
+                     { "larger", -120 } };
+    for (size_t i = 0; i < sizeof(keywords) / sizeof(keywords[0]); i++)
+        if (!strcmp(value, keywords[i].name))
+            return keywords[i].size;
+    return parse_length(value, true);
+}
+
+static int font_weight(const char *value)
+{
+    if (!strncmp(value, "bold", 4))
+        return 700;
+    if (!strcmp(value, "normal") || !strcmp(value, "lighter"))
+        return 400;
+    int hundredths;
+    const char *p = value;
+    return parse_number(&p, &hundredths) ? hundredths / 100 : CSS_UNSET;
+}
+
+static void apply_font(struct css_style *style, const char *value)
+{
+    char parts[4][32];
+    int count = split_values(value, parts);
+    for (int i = 0; i < count; i++) {
+        if (font_weight(parts[i]) != CSS_UNSET && parts[i][0] != '0')
+            set(style, PROP_FONT_WEIGHT, font_weight(parts[i]));
+        char *slash = parts[i];
+        while (*slash && *slash != '/')
+            slash++;
+        *slash = 0;
+        if (parts[i][0] >= '0' && parts[i][0] <= '9' && font_size(parts[i]) != CSS_UNSET &&
+            font_weight(parts[i]) == CSS_UNSET)
+            set(style, PROP_FONT_SIZE, font_size(parts[i]));
+    }
+}
+
+static int display_value(const char *value)
+{
+    if (!strcmp(value, "none"))
+        return DISPLAY_NONE;
+    if (!strncmp(value, "inline", 6) || !strcmp(value, "table-cell") || !strcmp(value, "contents"))
+        return DISPLAY_INLINE;
+    return DISPLAY_BLOCK;
+}
+
+static int border_value(const char *value)
+{
+    if (!strncmp(value, "none", 4) || !strncmp(value, "0", 1) || !strncmp(value, "hidden", 6))
+        return CSS_TRANSPARENT;
+    int color = first_color(value);
+    return color == CSS_UNSET ? 0xd0d0d0 : color;
+}
+
+static void apply_declaration(struct css_style *style, const char *name, const char *value)
+{
+    if (!strcmp(name, "display"))
+        set(style, PROP_DISPLAY, display_value(value));
+    else if (!strcmp(name, "visibility"))
+        set(style, PROP_VISIBILITY, !strcmp(value, "hidden") || !strcmp(value, "collapse"));
+    else if (!strcmp(name, "color"))
+        set(style, PROP_COLOR, parse_color(value));
+    else if (!strcmp(name, "background-color") || !strcmp(name, "background"))
+        set(style, PROP_BACKGROUND, first_color(value));
+    else if (!strcmp(name, "font-size"))
+        set(style, PROP_FONT_SIZE, font_size(value));
+    else if (!strcmp(name, "font-weight"))
+        set(style, PROP_FONT_WEIGHT, font_weight(value));
+    else if (!strcmp(name, "font"))
+        apply_font(style, value);
+    else if (!strcmp(name, "text-align"))
+        set(style, PROP_TEXT_ALIGN, !strcmp(value, "center") ? ALIGN_CENTER
+                                    : !strcmp(value, "right") || !strcmp(value, "end") ? ALIGN_RIGHT
+                                                                                       : ALIGN_LEFT);
+    else if (!strcmp(name, "text-decoration") || !strcmp(name, "text-decoration-line"))
+        set(style, PROP_TEXT_DECORATION, strncmp(value, "none", 4) != 0);
+    else if (!strcmp(name, "margin"))
+        apply_box(style, value, PROP_MARGIN_TOP, PROP_MARGIN_BOTTOM, PROP_MARGIN_LEFT, true);
+    else if (!strcmp(name, "padding"))
+        apply_box(style, value, PROP_PADDING_TOP, PROP_PADDING_BOTTOM, PROP_PADDING_LEFT, false);
+    else if (!strcmp(name, "margin-top"))
+        set(style, PROP_MARGIN_TOP, clamp_spacing(parse_length(value, false)));
+    else if (!strcmp(name, "margin-bottom"))
+        set(style, PROP_MARGIN_BOTTOM, clamp_spacing(parse_length(value, false)));
+    else if (!strcmp(name, "margin-left"))
+        set(style, PROP_MARGIN_LEFT, clamp_spacing(parse_length(value, false)));
+    else if (!strcmp(name, "padding-top"))
+        set(style, PROP_PADDING_TOP, clamp_spacing(parse_length(value, false)));
+    else if (!strcmp(name, "padding-bottom"))
+        set(style, PROP_PADDING_BOTTOM, clamp_spacing(parse_length(value, false)));
+    else if (!strcmp(name, "padding-left"))
+        set(style, PROP_PADDING_LEFT, clamp_spacing(parse_length(value, false)));
+    else if (!strcmp(name, "max-width") || !strcmp(name, "width"))
+        set(style, PROP_WIDTH, parse_length(value, false));
+    else if (!strcmp(name, "border") || !strcmp(name, "border-bottom"))
+        set(style, PROP_BORDER_BOTTOM, border_value(value));
+    else if (!strcmp(name, "list-style") || !strcmp(name, "list-style-type"))
+        set(style, PROP_LIST_STYLE, !strncmp(value, "none", 4));
+}
+
+static void trim(char *text)
+{
+    size_t length = strlen(text);
+    while (length && is_space(text[length - 1]))
+        text[--length] = 0;
+    char *start = text;
+    while (is_space(*start))
+        start++;
+    memmove(text, start, strlen(start) + 1);
+}
+
+static void parse_declarations(const char *start, const char *end, struct css_style *style)
+{
+    while (start < end) {
+        const char *stop = find_any(start, end, ";");
+        const char *colon = find_any(start, stop, ":");
+        if (colon < stop) {
+            char name[40] = "";
+            struct value value = { "" };
+            size_t name_length = (size_t)(colon - start) < sizeof(name) - 1 ? (size_t)(colon - start) : sizeof(name) - 1;
+            for (size_t i = 0; i < name_length; i++)
+                name[i] = lower(start[i]);
+            name[name_length] = 0;
+            size_t value_length = (size_t)(stop - colon - 1);
+            value_length = value_length < sizeof(value.text) - 1 ? value_length : sizeof(value.text) - 1;
+            for (size_t i = 0; i < value_length; i++)
+                value.text[i] = lower(colon[1 + i]);
+            value.text[value_length] = 0;
+            char *important = value.text;
+            while (*important && *important != '!')
+                important++;
+            *important = 0;
+            trim(name);
+            trim(value.text);
+            apply_declaration(style, name, value.text);
+        }
+        start = stop + 1;
+    }
+}
+
+void css_style_clear(struct css_style *style)
+{
+    for (int i = 0; i < PROP_COUNT; i++)
+        style->values[i] = CSS_UNSET;
+}
+
+void css_inline(const char *text, struct css_style *style)
+{
+    parse_declarations(text, text + strlen(text), style);
+}
+
+static uint32_t hash_name(const char *name)
+{
+    uint32_t hash = 2166136261u;
+    for (; *name; name++)
+        hash = (hash ^ (uint8_t)lower(*name)) * 16777619u;
+    return hash % CSS_BUCKETS;
+}
+
+static struct css_bucket *bucket_for(struct css *css, const struct css_compound *last)
+{
+    if (last->id[0])
+        return &css->buckets[hash_name(last->id)];
+    if (last->class_count)
+        return &css->buckets[CSS_BUCKETS + hash_name(last->classes[0])];
+    return &css->buckets[CSS_BUCKETS * 2 + hash_name(last->tag)];
+}
+
+static bool ensure_buckets(struct css *css)
+{
+    if (!css->buckets) {
+        css->buckets = malloc(sizeof(struct css_bucket) * CSS_BUCKETS * 3);
+        if (css->buckets)
+            memset(css->buckets, 0, sizeof(struct css_bucket) * CSS_BUCKETS * 3);
+    }
+    return css->buckets != 0;
+}
+
+static bool grow(void **array, int *capacity, int needed, size_t item)
+{
+    if (needed <= *capacity)
+        return true;
+    int bigger = *capacity ? *capacity * 2 : 64;
+    while (bigger < needed)
+        bigger *= 2;
+    void *resized = realloc(*array, (size_t)bigger * item);
+    if (!resized)
+        return false;
+    *array = resized;
+    *capacity = bigger;
+    return true;
+}
+
+static int specificity(const struct css_selector *selector)
+{
+    int score = 0;
+    for (int i = 0; i < selector->part_count; i++) {
+        const struct css_compound *part = &selector->parts[i];
+        score += (part->id[0] ? 10000 : 0) + part->class_count * 100 + (part->tag[0] ? 1 : 0);
+    }
+    return score;
+}
+
+static int store_declarations(struct css *css, const struct css_style *style, int *count)
+{
+    int first = css->declaration_count;
+    *count = 0;
+    for (int i = 0; i < PROP_COUNT; i++) {
+        if (style->values[i] == CSS_UNSET)
+            continue;
+        if (!grow((void **)&css->declarations, &css->declaration_capacity, css->declaration_count + 1,
+                  sizeof(struct css_declaration)))
+            break;
+        css->declarations[css->declaration_count++] = (struct css_declaration){ (uint8_t)i, style->values[i] };
+        (*count)++;
+    }
+    return first;
+}
+
+static void add_rules(struct css *css, const char *start, const char *end, const struct css_style *style)
+{
+    int count;
+    int first = store_declarations(css, style, &count);
+    if (!count || !ensure_buckets(css))
+        return;
     while (start < end) {
         const char *comma = find_any(start, end, ",");
         struct css_selector selector;
-        if (parse_selector(start, comma, &selector)) {
-            if (css->count == css->capacity) {
-                int capacity = css->capacity ? css->capacity * 2 : 64;
-                struct css_selector *grown = realloc(css->hidden, (size_t)capacity * sizeof(*grown));
-                if (!grown)
-                    return;
-                css->hidden = grown;
-                css->capacity = capacity;
+        if (parse_selector(start, comma, &selector) &&
+            grow((void **)&css->rules, &css->rule_capacity, css->rule_count + 1, sizeof(struct css_rule))) {
+            struct css_bucket *bucket = bucket_for(css, &selector.parts[selector.part_count - 1]);
+            if (grow((void **)&bucket->rules, &bucket->capacity, bucket->count + 1, sizeof(int))) {
+                bucket->rules[bucket->count++] = css->rule_count;
+                css->rules[css->rule_count++] = (struct css_rule){ selector, specificity(&selector), first, count };
             }
-            css->hidden[css->count++] = selector;
         }
         start = comma + 1;
     }
 }
-
 static int read_pixels(const char *text)
 {
     int value = 0;
@@ -217,6 +660,7 @@ static bool media_applies(const struct css *css, const char *start, const char *
            !width_query_fails(text, "min-width:", css->viewport_width, false);
 }
 
+
 static const char *parse_rules(struct css *css, const char *p, const char *end, bool nested)
 {
     for (;;) {
@@ -251,8 +695,10 @@ static const char *parse_rules(struct css *css, const char *p, const char *end, 
             continue;
         }
         const char *close = skip_block(brace + 1, end);
-        if (declarations_hide(brace + 1, close))
-            add_rules(css, p, brace);
+        struct css_style style;
+        css_style_clear(&style);
+        parse_declarations(brace + 1, close - 1, &style);
+        add_rules(css, p, brace, &style);
         p = close;
     }
 }
@@ -263,7 +709,6 @@ void css_parse(struct css *css, const char *text, size_t length)
         css->viewport_width = 1024;
     parse_rules(css, text, text + length, false);
 }
-
 static bool has_class(const char *classes, const char *name)
 {
     size_t length = strlen(name);
@@ -316,16 +761,79 @@ static bool matches(const struct css_selector *selector, const struct css_elemen
     return part < 0;
 }
 
-bool css_hides(const struct css *css, const struct css_element *chain, int depth)
+
+#define CANDIDATES 512
+
+static int collect(const struct css *css, const struct css_element *element, int *out)
 {
-    for (int i = 0; css && i < css->count; i++)
-        if (matches(&css->hidden[i], chain, depth))
-            return true;
-    return false;
+    int count = 0;
+    const struct css_bucket *lists[1 + 8 + 1];
+    int list_count = 0;
+    if (element->id[0])
+        lists[list_count++] = &css->buckets[hash_name(element->id)];
+    for (const char *p = element->classes; *p && list_count < 9;) {
+        while (*p && is_space(*p))
+            p++;
+        char name[CSS_NAME_MAX];
+        size_t used = 0;
+        while (*p && !is_space(*p)) {
+            if (used + 1 < sizeof(name))
+                name[used++] = *p;
+            p++;
+        }
+        name[used] = 0;
+        if (used)
+            lists[list_count++] = &css->buckets[CSS_BUCKETS + hash_name(name)];
+    }
+    lists[list_count++] = &css->buckets[CSS_BUCKETS * 2 + hash_name(element->tag)];
+    for (int l = 0; l < list_count; l++)
+        for (int i = 0; i < lists[l]->count && count < CANDIDATES; i++)
+            out[count++] = lists[l]->rules[i];
+    return count;
+}
+
+static bool earlier(const struct css *css, int a, int b)
+{
+    int left = css->rules[a].specificity;
+    int right = css->rules[b].specificity;
+    return left != right ? left < right : a < b;
+}
+
+void css_match(const struct css *css, const struct css_element *chain, int depth, struct css_style *style)
+{
+    if (!css || !css->rule_count || !css->buckets)
+        return;
+    int candidates[CANDIDATES];
+    int count = collect(css, &chain[depth - 1], candidates);
+    for (int i = 1; i < count; i++) {
+        int value = candidates[i];
+        int j = i - 1;
+        while (j >= 0 && earlier(css, value, candidates[j])) {
+            candidates[j + 1] = candidates[j];
+            j--;
+        }
+        candidates[j + 1] = value;
+    }
+    for (int i = 0; i < count; i++) {
+        if (i && candidates[i] == candidates[i - 1])
+            continue;
+        const struct css_rule *rule = &css->rules[candidates[i]];
+        if (!matches(&rule->selector, chain, depth))
+            continue;
+        for (int d = 0; d < rule->count; d++) {
+            const struct css_declaration *declaration = &css->declarations[rule->first + d];
+            style->values[declaration->property] = declaration->value;
+        }
+    }
 }
 
 void css_clear(struct css *css)
 {
-    free(css->hidden);
+    if (css->buckets)
+        for (int i = 0; i < CSS_BUCKETS * 3; i++)
+            free(css->buckets[i].rules);
+    free(css->buckets);
+    free(css->rules);
+    free(css->declarations);
     memset(css, 0, sizeof(*css));
 }

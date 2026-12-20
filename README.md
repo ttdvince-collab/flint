@@ -2,14 +2,15 @@
 
 # flint
 
-flint is a small x86_64 kernel written in C with a little NASM. It boots through
+flint is an operating system made by vinbid. It is a small x86_64 kernel written in C with a little NASM. It boots through
 [Limine](https://github.com/limine-bootloader/limine), draws its own graphics on the
 framebuffer, runs programs in ring 3 with separate address spaces, talks to the internet
 through its own TCP/IP stack, browses real HTTPS websites, and hosts a graphical desktop that
 runs as an ordinary user process.
 
-<p align="center"><img src="docs/browser.png" width="800" alt="flint browser showing the Wikipedia cat article with images over HTTPS"></p>
-<p align="center"><img src="docs/desktop.png" width="800" alt="flint desktop running fetch"></p>
+<p align="center"><img src="docs/login.png" width="800" alt="flint account setup screen over the star wallpaper"></p>
+<p align="center"><img src="docs/browser.png" width="800" alt="flint browser showing Google"></p>
+<p align="center"><img src="docs/desktop.png" width="800" alt="flint settings app with the account page"></p>
 
 flint is not built on Linux or any other kernel. Once it boots, every driver, the scheduler,
 memory management, the network stack and the desktop are flint's own code. Linux is only
@@ -34,8 +35,10 @@ into bitmaps at build time.
 | Syscalls | `int 0x80`: files, processes, clock, randomness, memory, framebuffer, input, console, system info, DNS, TCP and app windows |
 | Filesystem | in-memory filesystem loaded from a USTAR initrd, plus `disk/` for files on a FAT32 volume labeled FLINT: they load at boot and are written back when a program closes them |
 | Network | Intel e1000 and e1000e family (82540 through I219), Realtek RTL8111/8168/8169, Ethernet, ARP, IPv4, UDP, DHCP client, DNS resolver, TCP client with retransmission |
-| Web | HTTP/1.1 and HTTPS (TLS 1.2 through BearSSL, certificates checked against the Mozilla roots), kept-alive connections, gzip, redirects, chunked transfers, GET and POST forms, an HTML layout engine with proportional fonts, links, headings, lists, code, tables, PNG/JPEG/GIF/BMP/SVG images, and the `display:none` rules from a page's stylesheets |
-| Desktop | userspace compositor with anti-aliased Inter and JetBrains Mono text, rounded windows with soft shadows, close, minimize and zoom buttons, a translucent menu bar with the date and network address, a dock with app icons, a terminal with ANSI colors and UTF-8, a file browser and an about window |
+| Web | HTTP/1.1 and HTTPS (TLS 1.2 through BearSSL, certificates checked against the Mozilla roots), kept-alive connections, gzip, redirects, chunked transfers, GET and POST forms, an HTML layout engine with proportional fonts, links, headings, lists, code, tables, PNG/JPEG/GIF/BMP/SVG images, and a CSS engine that applies a site's colors, backgrounds, font sizes and weights, alignment, margins, padding, centered page widths, borders, inline menus and hidden elements |
+| Desktop | userspace compositor with anti-aliased Inter and JetBrains Mono text, rounded windows with soft shadows, close, minimize and zoom buttons, a translucent menu bar with the date, network address and an account menu, a dock with app icons, a terminal with ANSI colors and UTF-8, Files, Settings and About. Nothing opens by itself at startup, and moving the mouse only redraws the cursor |
+| Accounts | first-run setup and a login screen, passwords stored as salted SHA-256 (2000 rounds), several accounts, account photos from any picture in your files, renaming, changing passwords, lock screen and log out |
+| Settings | account, users and wallpaper pages; the wallpaper can be the star photo, a gradient or any picture in your files |
 | Programs | `browser` (a windowed web browser), `web` (fetch a page into the terminal), `fetch` (system info next to an ASCII flint logo), `hello`, `crash` |
 
 ## Building
@@ -97,6 +100,10 @@ ps                   list processes
 hello                run a background program that prints every half second
 crash                run a program that faults, to see the kernel survive it
 ```
+
+On first boot flint asks you to create an account. With a FLINT disk the account is saved and
+flint shows a login screen on the next boot. Click your name in the menu bar for Settings, Lock
+Screen, Log Out, Restart and Shut Down.
 
 Click a file in the Files window to open it, or a program to run it. Drag windows by their
 title bars. The red button closes a window, the yellow one hides it, and the green one makes a
@@ -161,6 +168,10 @@ Everything below was run in QEMU 11.1 (`-M q35 -m 512M`):
   untrusted-root.badssl.com
 - several processes running together, and a faulting process being killed while the desktop
   keeps running
+- first-run account setup, logging in after a reboot, the wrong-password message, the account
+  menu, changing the wallpaper and the account photo in Settings, all saved on the FLINT disk
+- Google, Hacker News, Wikipedia and the start page drawn with their own CSS colors, sizes,
+  backgrounds and centering
 
 Not tested: any real computer, the Realtek driver and the Intel I217/I218/I219 IDs (QEMU
 emulates neither), USB 2 high-speed hubs with full-speed devices behind them (QEMU's hub is
@@ -173,9 +184,12 @@ full speed), and machines with more than one xHCI controller.
 - The browser does not run JavaScript. Running the scripts of real sites needs a JavaScript
   engine plus a full document model, events and layout that scripts can change, which is the
   size of a browser engine like WebKit. Pages that build themselves with JavaScript show
-  little. CSS is used only to hide what a page hides: colors, fonts and positioning are not
-  applied. WebP images are not shown, but flint does not ask for them, so most sites send
-  PNG or JPEG instead.
+  little. CSS covers colors, sizes, spacing, backgrounds and centering, but not flexbox, grid,
+  floats, absolute positioning or web fonts, so pages laid out with those come out as one
+  column. WebP images are not shown, but flint does not ask for them, so most sites send PNG or
+  JPEG instead.
+- Accounts protect the desktop with a password, but every program can still read every file:
+  flint has no file permissions yet. Without a FLINT disk, accounts last until shutdown.
 - Devices plugged into a hub after boot are not noticed until the hub itself is replugged.
   USB sticks must be plugged in before boot. USB audio and Wi-Fi have no drivers.
 - Only the first FAT32 volume labeled FLINT is used, only its top folder, and at most 24 MB of
@@ -194,4 +208,4 @@ full speed), and machines with more than one xHCI controller.
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+MIT, copyright 2026 vinbid. See [LICENSE](LICENSE).

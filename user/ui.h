@@ -29,7 +29,7 @@ struct icon {
 };
 
 extern const struct typeface face_ui, face_ui_bold, face_small, face_title, face_h1, face_h2, face_h3, face_large,
-    face_mono, face_mono_bold;
+    face_text17, face_text21, face_mono, face_mono_bold;
 extern const struct icon icon_back, icon_forward, icon_reload, icon_home, icon_lock, icon_plus, app_browser,
     app_terminal, app_files, app_about, app_about_large, icon_file, icon_program, icon_menu_logo, cursor_arrow,
     vinbid_small, vinbid_large, app_settings, icon_settings_small;

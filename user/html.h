@@ -6,6 +6,22 @@
 
 #define FIELD_VALUE_MAX 256
 #define LINE_RULE (-2)
+#define LINE_SPACER (-3)
+
+enum face_index {
+    FACE_UI,
+    FACE_UI_BOLD,
+    FACE_SMALL,
+    FACE_TEXT17,
+    FACE_H3,
+    FACE_TEXT21,
+    FACE_H2,
+    FACE_LARGE,
+    FACE_H1,
+    FACE_MONO,
+    FACE_MONO_BOLD,
+    FACE_COUNT
+};
 
 enum run_style {
     STYLE_LINK = 1,
@@ -16,8 +32,7 @@ enum run_style {
     STYLE_FIELD = 32,
     STYLE_BUTTON = 64,
     STYLE_CHECK = 128,
-    STYLE_H1 = 256,
-    STYLE_H2 = 512
+    STYLE_PLAIN = 256
 };
 
 enum field_type {
@@ -38,6 +53,9 @@ struct run {
     int style;
     int link;
     int field;
+    int face;
+    int color;
+    int background;
 };
 
 struct line {
@@ -47,6 +65,18 @@ struct line {
     int y;
     int height;
     int ascent;
+    int align;
+    int right;
+    int space;
+};
+
+struct box {
+    int first_line;
+    int last_line;
+    int x;
+    int width;
+    int color;
+    int border;
 };
 
 struct form {
@@ -93,6 +123,10 @@ struct page {
     struct image_ref *images;
     int image_count;
     int image_capacity;
+    struct box *boxes;
+    int box_count;
+    int box_capacity;
+    int background;
     char stylesheets[4][URL_MAX];
     int stylesheet_count;
     char title[128];
@@ -114,6 +148,7 @@ struct page_context {
 
 struct page *page_from_html(const char *html, int width, const struct page_context *context);
 struct page *page_from_text(const char *text, int width, bool monospace);
-const struct typeface *page_face(const struct page *page, int style);
+const struct typeface *page_face(const struct page *page, int face);
+int line_offset(const struct page *page, const struct line *line);
 const char *page_link(const struct page *page, int link);
 void page_free(struct page *page);

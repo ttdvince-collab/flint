@@ -16,6 +16,8 @@ FACES = [
     ("face_h2", INTER + "InterDisplay-SemiBold.otf", 21),
     ("face_h3", INTER + "Inter-SemiBold.otf", 17),
     ("face_large", INTER + "InterDisplay-SemiBold.otf", 24),
+    ("face_text17", INTER + "Inter-Regular.otf", 17),
+    ("face_text21", INTER + "Inter-Regular.otf", 21),
     ("face_mono", MONO + "JetBrainsMono-Regular.ttf", 13),
     ("face_mono_bold", MONO + "JetBrainsMono-Bold.ttf", 13),
 ]

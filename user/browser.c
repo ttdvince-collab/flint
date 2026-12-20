@@ -3,8 +3,7 @@
 #include "image.h"
 
 #define TOOLBAR_HEIGHT 46
-#define CONTENT_MARGIN 28
-#define MAX_PAGE_WIDTH 860
+#define CONTENT_MARGIN 16
 #define HISTORY_MAX 32
 #define MAX_IMAGES 80
 #define RELAYOUT_MS 400
@@ -36,17 +35,22 @@ struct image {
 };
 
 static const char home_page[] =
-    "<html><head><title>Start Page</title></head><body>"
+    "<html><head><title>Start Page</title><style>"
+    "body{max-width:760px;margin:0 auto;padding-top:24px;color:#1d1d1f}"
+    "h1{font-size:28px;margin-bottom:6px}h2{color:#3a3a3c;margin-top:22px}"
+    ".lead{color:#6e6e73}a{color:#0066cc;text-decoration:none}li{margin-bottom:4px}"
+    "</style></head><body>"
     "<h1>Start Page</h1>"
-    "<p>This browser runs on flint. It speaks HTTP and HTTPS with real certificate checks, unpacks gzip, follows "
+    "<p class=\"lead\">This browser runs on flint. It speaks HTTP and HTTPS with real certificate checks, unpacks gzip, follows "
     "redirects and links, shows PNG, JPEG, GIF, BMP and SVG images, fills in and submits forms, and uses page "
-    "stylesheets to hide what a site hides. It does not run JavaScript.</p>"
+    "stylesheets for colors, sizes and layout. It does not run JavaScript.</p>"
     "<h2>Search</h2>"
     "<form action=\"https://en.wikipedia.org/w/index.php\"><input name=\"search\" size=\"40\" "
     "placeholder=\"Search Wikipedia\"> <input type=\"submit\" value=\"Search\"></form>"
     "<form action=\"https://html.duckduckgo.com/html/\" method=\"post\"><input name=\"q\" size=\"40\" "
     "placeholder=\"Search the web with DuckDuckGo\"> <input type=\"submit\" value=\"Search\"></form>"
     "<h2>Favorites</h2><ul>"
+    "<li><a href=\"https://www.google.com/\">Google</a></li>"
     "<li><a href=\"https://en.wikipedia.org/wiki/Cat\">Wikipedia: Cat</a></li>"
     "<li><a href=\"https://news.ycombinator.com/\">Hacker News</a></li>"
     "<li><a href=\"https://lite.cnn.com/\">CNN Lite</a></li>"
@@ -278,21 +282,51 @@ static void draw_field(const struct run *run, const struct line *line, int x, in
         draw_button(&canvas, run, x, y, field->type == FIELD_SELECT);
 }
 
-static void draw_run(const struct run *run, const struct line *line, int line_top)
+static bool has_color(int value)
 {
-    int x = page_left + run->x;
+    return value != CSS_UNSET && value != CSS_TRANSPARENT;
+}
+
+static void draw_run(const struct run *run, const struct line *line, int line_top, int shift)
+{
+    int x = page_left + shift + run->x;
     if (run->field >= 0 && (run->style & (STYLE_FIELD | STYLE_CHECK | STYLE_BUTTON | STYLE_QUIET))) {
         draw_field(run, line, x, line_top);
         return;
     }
-    const struct typeface *face = page_face(page, run->style);
+    const struct typeface *face = page_face(page, run->face);
     int top = line_top + line->ascent - face->ascent;
-    if (run->style & STYLE_CODE)
-        ui_round_rect(&canvas, x - 2, top - 1, run->width + 4, face->ascent + face->descent + 2, 4,
-                      COLOR_CODE_BACKGROUND);
-    ui_text_n(&canvas, x, top, page->text + run->text, (size_t)run->length, face, run_color(run->style));
-    if (run->style & STYLE_LINK)
-        gfx_fill(&canvas, x, top + face->ascent + 2, run->width, 1, COLOR_UNDERLINE);
+    int text_height = face->ascent + face->descent;
+    if (has_color(run->background))
+        ui_round_rect(&canvas, x - 3, top - 2, run->width + 6, text_height + 4, 4, (uint32_t)run->background);
+    else if (run->style & STYLE_CODE)
+        ui_round_rect(&canvas, x - 2, top - 1, run->width + 4, text_height + 2, 4, COLOR_CODE_BACKGROUND);
+    uint32_t color = has_color(run->color) ? (uint32_t)run->color : run_color(run->style);
+    ui_text_n(&canvas, x, top, page->text + run->text, (size_t)run->length, face, color);
+    if ((run->style & STYLE_LINK) && !(run->style & STYLE_PLAIN))
+        gfx_fill(&canvas, x, top + face->ascent + 2, run->width, 1,
+                 has_color(run->color) ? ui_mix(color, page->background, 140) : COLOR_UNDERLINE);
+}
+
+static void draw_boxes(int origin)
+{
+    for (int i = 0; i < page->box_count; i++) {
+        const struct box *box = &page->boxes[i];
+        if (box->last_line < box->first_line || box->first_line < 0)
+            continue;
+        const struct line *first = &page->lines[box->first_line];
+        const struct line *last = &page->lines[box->last_line];
+        int top = origin + first->y;
+        int bottom = origin + last->y + last->height;
+        if (bottom < TOOLBAR_HEIGHT || top >= canvas.height)
+            continue;
+        int clipped_top = top < TOOLBAR_HEIGHT ? TOOLBAR_HEIGHT : top;
+        if (has_color(box->color))
+            gfx_fill(&canvas, page_left + box->x, clipped_top, box->width, bottom - clipped_top,
+                     (uint32_t)box->color);
+        if (has_color(box->border) && bottom - 1 >= TOOLBAR_HEIGHT)
+            gfx_fill(&canvas, page_left + box->x, bottom - 1, box->width, 1, (uint32_t)box->border);
+    }
 }
 
 static struct image *find_image(const char *url)
@@ -307,7 +341,7 @@ static void draw_image(const struct line *line, int top)
 {
     const struct image_ref *ref = &page->images[line->image];
     const struct image *image = find_image(ref->url);
-    int x = page_left + ref->x;
+    int x = page_left + ref->x + line_offset(page, line);
     if (!image || !image->picture.pixels)
         ui_round_rect(&canvas, x, top, ref->width, ref->height, 6, COLOR_PLACEHOLDER);
     else
@@ -328,10 +362,11 @@ static void draw_scrollbar(void)
 
 static void draw_content(void)
 {
-    gfx_fill(&canvas, 0, TOOLBAR_HEIGHT, canvas.width, view_height(), 0xffffff);
+    gfx_fill(&canvas, 0, TOOLBAR_HEIGHT, canvas.width, view_height(), page ? (uint32_t)page->background : 0xffffff);
     if (!page)
         return;
     int origin = TOOLBAR_HEIGHT + CONTENT_MARGIN - scroll_y;
+    draw_boxes(origin);
     for (int i = 0; i < page->line_count; i++) {
         const struct line *line = &page->lines[i];
         int top = origin + line->y;
@@ -343,8 +378,9 @@ static void draw_content(void)
             draw_image(line, top);
         else if (line->image == LINE_RULE)
             gfx_fill(&canvas, page_left, top + line->height / 2, page_width, 1, 0xe5e5ea);
+        int shift = line_offset(page, line);
         for (int r = 0; r < line->run_count; r++)
-            draw_run(&page->runs[line->first_run + r], line, top);
+            draw_run(&page->runs[line->first_run + r], line, top, shift);
     }
     draw_scrollbar();
 }
@@ -854,7 +890,7 @@ static const struct line *line_at(int y)
 
 static const struct run *run_at(const struct line *line, int x)
 {
-    int position = x - page_left;
+    int position = x - page_left - line_offset(page, line);
     for (int r = 0; r < line->run_count; r++) {
         const struct run *run = &page->runs[line->first_run + r];
         if (position >= run->x && position < run->x + run->width)
@@ -1003,8 +1039,8 @@ int main(int argc, char **argv)
         puts("browser: cannot open a window");
         return 1;
     }
-    page_width = width - CONTENT_MARGIN * 2 - 12 < MAX_PAGE_WIDTH ? width - CONTENT_MARGIN * 2 - 12 : MAX_PAGE_WIDTH;
-    page_left = (width - page_width) / 2;
+    page_width = width - CONTENT_MARGIN * 2 - 12;
+    page_left = CONTENT_MARGIN;
     http_set_idle(while_waiting, 0);
     load(HOME_URL, 0);
     if (argc > 1)
