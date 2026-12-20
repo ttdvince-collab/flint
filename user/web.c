@@ -2,6 +2,7 @@
 #include "http.h"
 
 #define COLUMNS 92
+#define CELL ((ui_advance(&face_mono, ' ') + 32) >> 6)
 
 static void show_progress(void *context, const char *message)
 {
@@ -13,7 +14,7 @@ static const char *style_color(int style)
 {
     if (style & STYLE_LINK)
         return "\x1b[94m";
-    if (style & STYLE_HEADING)
+    if (style & (STYLE_HEADING | STYLE_H1 | STYLE_H2))
         return "\x1b[93m";
     if (style & STYLE_BOLD)
         return "\x1b[97m";
@@ -26,7 +27,7 @@ static const char *style_color(int style)
 
 static void print_page(const struct page *page)
 {
-    char *line = malloc(page->columns * 8 + 64);
+    char *line = malloc(65536);
     if (!line)
         return;
     for (int i = 0; i < page->line_count; i++) {
@@ -35,7 +36,7 @@ static void print_page(const struct page *page)
         int column = 0;
         for (int r = 0; r < current->run_count; r++) {
             const struct run *run = &page->runs[current->first_run + r];
-            while (column < run->column) {
+            while (column < run->x / CELL) {
                 line[used++] = ' ';
                 column++;
             }
@@ -44,7 +45,7 @@ static void print_page(const struct page *page)
             used += (int)strlen(color);
             memcpy(line + used, page->text + run->text, (size_t)run->length);
             used += run->length;
-            column += run->length;
+            column += run->width / CELL;
         }
         memcpy(line + used, "\x1b[0m\n", 5);
         write(1, line, (size_t)used + 5);
@@ -81,8 +82,9 @@ int main(int argc, char **argv)
         puts("");
     } else {
         bool html = !strncmp(result.content_type, "text/html", 9) || !strncmp(result.content_type, "application/xhtml", 17);
-        struct page_context context = { .base_url = result.url };
-        struct page *page = html ? page_from_html(result.body, COLUMNS, &context) : page_from_text(result.body, COLUMNS);
+        struct page_context context = { .base_url = result.url, .monospace = true };
+        struct page *page = html ? page_from_html(result.body, COLUMNS * CELL, &context)
+                                 : page_from_text(result.body, COLUMNS * CELL, true);
         if (page) {
             if (page->title[0])
                 printf("\x1b[93m%s\x1b[0m\n\n", page->title);

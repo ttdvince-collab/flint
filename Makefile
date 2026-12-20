@@ -10,16 +10,17 @@ FONT := /usr/share/consolefonts/Lat15-Terminus16.psf.gz
 LIMINE_BRANCH := v9.x-binary
 BEARSSL_TAG := v0.6
 STB_COMMIT := 6b5799bae8a1fe3792691ef4b72ae26434c3e799
+NANOSVG_COMMIT := 239e102ec2c691f2902e20ace2ed36ee4a35cfe6
 CA_BUNDLE := /etc/ssl/certs/ca-certificates.crt
 
 BUILD := build
 ISO := flint.iso
 
 COMMON_FLAGS := -target x86_64-unknown-none-elf -std=gnu17 -O2 -Wall -Wextra -ffreestanding \
-	-fno-stack-protector -fno-stack-check -fno-pic -fno-pie -mgeneral-regs-only -mno-red-zone \
+	-fno-stack-protector -fno-stack-check -fno-pic -fno-pie -mno-red-zone \
 	-Iinclude -MMD -MP
-KERNEL_CFLAGS := $(COMMON_FLAGS) -mcmodel=kernel -Ilimine
-USER_CFLAGS := $(COMMON_FLAGS) -Iuser -Iuser/libc -Ibearssl/inc -Istb
+KERNEL_CFLAGS := $(COMMON_FLAGS) -mgeneral-regs-only -mcmodel=kernel -Ilimine
+USER_CFLAGS := $(COMMON_FLAGS) -Iuser -Iuser/libc -Ibearssl/inc -Istb -Inanosvg
 BEARSSL_CFLAGS := -target x86_64-unknown-none-elf -std=gnu17 -O2 -w -ffreestanding -fno-stack-protector \
 	-fno-pic -fno-pie -mgeneral-regs-only -mno-red-zone -Iuser/libc -Ibearssl/inc -Ibearssl/src \
 	-DBR_USE_URANDOM=0 -DBR_USE_WIN32_RAND=0 -DBR_USE_GETENTROPY=0 -DBR_USE_UNIX_TIME=0 -DBR_USE_WIN32_TIME=0 \
@@ -27,17 +28,19 @@ BEARSSL_CFLAGS := -target x86_64-unknown-none-elf -std=gnu17 -O2 -w -ffreestandi
 
 COMMON_SOURCES := $(wildcard common/*.c)
 KERNEL_SOURCES := $(wildcard kernel/*.c)
-USER_LIB_SOURCES := user/lib.c user/terminal.c user/shell.c
-WEB_SOURCES := user/url.c user/http.c user/html.c user/css.c
+USER_LIB_SOURCES := user/lib.c user/libc.c user/math.c user/terminal.c user/shell.c user/ui.c
+WEB_SOURCES := user/url.c user/http.c user/html.c user/css.c user/image.c
 PROGRAMS := desktop fetch hello crash web browser
 WEB_PROGRAMS := web browser
 
 ASSETS_C := $(BUILD)/assets.c
+UI_ASSETS_C := $(BUILD)/ui_assets.c
 KERNEL_OBJECTS := $(patsubst %.c,$(BUILD)/kernel/%.o,$(KERNEL_SOURCES) $(COMMON_SOURCES)) \
 	$(BUILD)/kernel/assets.o $(BUILD)/kernel/interrupts.o
-USER_LIB_OBJECTS := $(patsubst %.c,$(BUILD)/user/%.o,$(USER_LIB_SOURCES) $(COMMON_SOURCES)) $(BUILD)/user/assets.o
+USER_LIB_OBJECTS := $(patsubst %.c,$(BUILD)/user/%.o,$(USER_LIB_SOURCES) $(COMMON_SOURCES)) $(BUILD)/user/assets.o \
+	$(BUILD)/user/ui_assets.o
 WEB_OBJECTS := $(patsubst %.c,$(BUILD)/user/%.o,$(WEB_SOURCES)) $(BUILD)/user/trust_anchors.o \
-	$(BUILD)/user/stb_image.o
+	$(BUILD)/user/stb_image.o $(BUILD)/user/svg.o
 PROGRAM_BINARIES := $(addprefix $(BUILD)/rootfs/bin/,$(PROGRAMS))
 ROOTFS_FILES := $(wildcard rootfs/*)
 
@@ -54,6 +57,10 @@ $(ASSETS_C): tools/mkassets.py assets/logo.png
 	mkdir -p $(dir $@)
 	$(PYTHON) tools/mkassets.py $(FONT) assets/logo.png $@
 
+$(UI_ASSETS_C): tools/mkui.py assets/logo.png
+	mkdir -p $(dir $@)
+	$(PYTHON) tools/mkui.py assets/logo.png $@
+
 bearssl/inc/bearssl.h:
 	rm -rf bearssl
 	git clone https://www.bearssl.org/git/BearSSL bearssl
@@ -65,6 +72,11 @@ bearssl/build/brssl: bearssl/inc/bearssl.h
 stb/stb_image.h:
 	mkdir -p stb
 	curl -fsSL -o $@ https://raw.githubusercontent.com/nothings/stb/$(STB_COMMIT)/stb_image.h
+
+nanosvg/nanosvg.h:
+	mkdir -p nanosvg
+	curl -fsSL -o nanosvg/nanosvgrast.h https://raw.githubusercontent.com/memononen/nanosvg/$(NANOSVG_COMMIT)/src/nanosvgrast.h
+	curl -fsSL -o $@ https://raw.githubusercontent.com/memononen/nanosvg/$(NANOSVG_COMMIT)/src/nanosvg.h
 
 $(BUILD)/trust_anchors.c: bearssl/build/brssl $(CA_BUNDLE)
 	mkdir -p $(dir $@)
@@ -91,7 +103,7 @@ $(BUILD)/kernel/interrupts.o: kernel/interrupts.asm
 $(BUILD)/flint.elf: $(KERNEL_OBJECTS) kernel/linker.ld
 	$(LD) -nostdlib -static -z max-page-size=0x1000 -T kernel/linker.ld $(KERNEL_OBJECTS) -o $@
 
-$(BUILD)/user/%.o: %.c | bearssl/inc/bearssl.h stb/stb_image.h
+$(BUILD)/user/%.o: %.c | bearssl/inc/bearssl.h stb/stb_image.h nanosvg/nanosvg.h
 	mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
@@ -100,6 +112,14 @@ $(BUILD)/user/assets.o: $(ASSETS_C)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
 $(BUILD)/user/stb_image.o: user/stb_image.c user/stb.h stb/stb_image.h
+	mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -w -c $< -o $@
+
+$(BUILD)/user/ui_assets.o: $(UI_ASSETS_C)
+	mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+$(BUILD)/user/svg.o: user/svg.c nanosvg/nanosvg.h
 	mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -w -c $< -o $@
 
@@ -150,6 +170,6 @@ clean:
 	rm -rf $(BUILD) $(ISO)
 
 distclean: clean
-	rm -rf limine bearssl stb
+	rm -rf limine bearssl stb nanosvg
 
 -include $(shell find $(BUILD) -name '*.d' 2>/dev/null)

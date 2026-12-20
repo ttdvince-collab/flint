@@ -15,20 +15,19 @@ void device_add(const char *fmt, ...)
     va_end(args);
 }
 
-void device_remove(const char *fmt, ...)
+void device_remove_prefix(const char *fmt, ...)
 {
-    char name[FLINT_DEVICE_NAME];
+    char prefix[FLINT_DEVICE_NAME];
     va_list args;
     va_start(args, fmt);
-    vformat(name, sizeof(name), fmt, args);
+    vformat(prefix, sizeof(prefix), fmt, args);
     va_end(args);
-    for (int i = 0; i < count; i++) {
-        if (strcmp(names[i], name))
-            continue;
-        memmove(names[i], names[i + 1], (size_t)(count - i - 1) * FLINT_DEVICE_NAME);
-        count--;
-        return;
-    }
+    size_t length = strlen(prefix);
+    int kept = 0;
+    for (int i = 0; i < count; i++)
+        if (strncmp(names[i], prefix, length))
+            memmove(names[kept++], names[i], FLINT_DEVICE_NAME);
+    count = kept;
 }
 
 int device_list(char (*out)[FLINT_DEVICE_NAME], int max)

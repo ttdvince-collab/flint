@@ -71,6 +71,26 @@ void gdt_init(void)
     __asm__ volatile("ltr %w0" : : "r"(TSS_SELECTOR));
 }
 
+static uint8_t fpu_template[FPU_STATE_SIZE] __attribute__((aligned(16)));
+
+void fpu_init(void)
+{
+    uint64_t cr0, cr4;
+    __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
+    cr0 = (cr0 & ~(1ULL << 2)) | (1ULL << 1);
+    __asm__ volatile("mov %0, %%cr0" : : "r"(cr0));
+    __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
+    cr4 |= (1ULL << 9) | (1ULL << 10);
+    __asm__ volatile("mov %0, %%cr4" : : "r"(cr4));
+    uint32_t mxcsr = 0x1f80;
+    __asm__ volatile("fninit; ldmxcsr %0; fxsave %1" : : "m"(mxcsr), "m"(fpu_template) : "memory");
+}
+
+void fpu_initial_state(uint8_t *state)
+{
+    memcpy(state, fpu_template, FPU_STATE_SIZE);
+}
+
 void tss_set_kernel_stack(uint64_t top)
 {
     tss.rsp[0] = top;

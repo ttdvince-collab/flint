@@ -83,6 +83,7 @@ int proc_spawn(const char *path, const char *args)
     str_copy(process->name, base_name(path), sizeof(process->name));
     process->heap_end = (end + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1);
     process->frame = initial_frame(process, entry, args_address);
+    fpu_initial_state(process->fpu);
     process->state = PROC_READY;
     return process->pid;
 }
@@ -108,11 +109,13 @@ static struct process *pick_next(void)
 struct interrupt_frame *proc_schedule(struct interrupt_frame *frame)
 {
     current->frame = frame;
+    __asm__ volatile("fxsave %0" : "=m"(current->fpu) : : "memory");
     if (current->state == PROC_RUNNING)
         current->state = PROC_READY;
     reap();
     current = pick_next();
     current->state = PROC_RUNNING;
+    __asm__ volatile("fxrstor %0" : : "m"(current->fpu) : "memory");
     if (current->kernel_stack)
         tss_set_kernel_stack((uint64_t)(current->kernel_stack + KERNEL_STACK_SIZE));
     if ((read_cr3() & 0x000ffffffffff000ULL) != current->space)

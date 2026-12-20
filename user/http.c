@@ -30,6 +30,25 @@ struct response {
 };
 
 static struct connection *idle;
+static http_idle idle_hook;
+static void *idle_context;
+static bool stopped;
+
+void http_set_idle(http_idle hook, void *context)
+{
+    idle_hook = hook;
+    idle_context = context;
+}
+
+static bool keep_waiting(uint64_t deadline)
+{
+    if (idle_hook && !idle_hook(idle_context))
+        stopped = true;
+    if (stopped || uptime_ms() > deadline)
+        return false;
+    sleep_ms(5);
+    return true;
+}
 
 static void report(http_progress progress, void *context, const char *fmt, ...)
 {
@@ -59,9 +78,8 @@ static int socket_read(void *context, unsigned char *data, size_t length)
         long count = tcp_recv(socket, data, length);
         if (count > 0)
             return (int)count;
-        if (count != FLINT_AGAIN || uptime_ms() > deadline)
+        if (count != FLINT_AGAIN || !keep_waiting(deadline))
             return -1;
-        sleep_ms(5);
     }
 }
 
@@ -73,9 +91,8 @@ static int socket_write(void *context, const unsigned char *data, size_t length)
         long count = tcp_send(socket, data, length);
         if (count > 0)
             return (int)count;
-        if (count != FLINT_AGAIN || uptime_ms() > deadline)
+        if (count != FLINT_AGAIN || !keep_waiting(deadline))
             return -1;
-        sleep_ms(5);
     }
 }
 
@@ -133,9 +150,8 @@ static long connection_read(struct connection *connection, char *data, size_t le
         long count = tcp_recv(connection->socket, data, length);
         if (count >= 0)
             return count;
-        if (count != FLINT_AGAIN || uptime_ms() > deadline)
+        if (count != FLINT_AGAIN || !keep_waiting(deadline))
             return -1;
-        sleep_ms(5);
     }
 }
 
@@ -447,7 +463,7 @@ static bool send_request(struct connection *connection, const struct url *url, c
                "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: %u\r\n", (unsigned)body_length);
     int length = format(request, sizeof(request),
                         "%s %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Mozilla/5.0 (flint; x86_64) flint/" FLINT_VERSION
-                        "\r\nAccept: text/html,text/plain;q=0.9,image/png,image/jpeg,image/gif,*/*;q=0.5\r\n"
+                        "\r\nAccept: text/html,text/plain;q=0.9,image/png,image/jpeg,image/gif,image/svg+xml,*/*;q=0.5\r\n"
                         "Accept-Encoding: gzip\r\nAccept-Language: en\r\nConnection: keep-alive\r\n%s\r\n",
                         form_body ? "POST" : "GET", url->path, url->host, length_header);
     return connection_write(connection, request, (size_t)length) &&
@@ -509,8 +525,8 @@ bool http_fetch(const char *address, struct http_result *result, http_progress p
     return http_request(address, 0, result, progress, context);
 }
 
-bool http_request(const char *address, const char *form_body, struct http_result *result, http_progress progress,
-                  void *context)
+static bool request(const char *address, const char *form_body, struct http_result *result, http_progress progress,
+                    void *context)
 {
     memset(result, 0, sizeof(*result));
     str_copy(result->url, address, sizeof(result->url));
@@ -536,6 +552,22 @@ bool http_request(const char *address, const char *form_body, struct http_result
     }
     fail(result, "too many redirects");
     return false;
+}
+
+bool http_request(const char *address, const char *form_body, struct http_result *result, http_progress progress,
+                  void *context)
+{
+    stopped = false;
+    bool ok = request(address, form_body, result, progress, context);
+    if (stopped) {
+        str_copy(result->error, "stopped", sizeof(result->error));
+        if (idle) {
+            close_connection(idle);
+            idle = 0;
+        }
+        return false;
+    }
+    return ok;
 }
 
 void http_result_free(struct http_result *result)

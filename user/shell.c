@@ -193,7 +193,7 @@ void shell_execute(const char *input)
     char line[256];
     char *argv[MAX_ARGS];
     str_copy(line, input, sizeof(line));
-    printf("\x1b[93mflint>\x1b[0m %s\n", line);
+    printf("\x1b[92mflint \xe2\x80\xba\x1b[0m %s\n", line);
     int argc = split_args(line, argv, MAX_ARGS);
     if (!argc)
         return;

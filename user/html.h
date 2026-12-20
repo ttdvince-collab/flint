@@ -1,11 +1,11 @@
 #pragma once
 
 #include "css.h"
+#include "ui.h"
 #include "url.h"
 
-#define PAGE_LINE_HEIGHT 18
-#define PAGE_CHAR_WIDTH 8
 #define FIELD_VALUE_MAX 256
+#define LINE_RULE (-2)
 
 enum run_style {
     STYLE_LINK = 1,
@@ -15,7 +15,9 @@ enum run_style {
     STYLE_QUIET = 16,
     STYLE_FIELD = 32,
     STYLE_BUTTON = 64,
-    STYLE_CHECK = 128
+    STYLE_CHECK = 128,
+    STYLE_H1 = 256,
+    STYLE_H2 = 512
 };
 
 enum field_type {
@@ -31,7 +33,8 @@ enum field_type {
 struct run {
     int text;
     int length;
-    int column;
+    int x;
+    int width;
     int style;
     int link;
     int field;
@@ -41,7 +44,9 @@ struct line {
     int first_run;
     int run_count;
     int image;
-    int image_row;
+    int y;
+    int height;
+    int ascent;
 };
 
 struct form {
@@ -60,7 +65,7 @@ struct field {
 
 struct image_ref {
     char url[URL_MAX];
-    int column;
+    int x;
     int width;
     int height;
     int link;
@@ -91,7 +96,9 @@ struct page {
     char stylesheets[4][URL_MAX];
     int stylesheet_count;
     char title[128];
-    int columns;
+    int width;
+    int height;
+    bool monospace;
 };
 
 typedef int (*image_size_lookup)(void *context, const char *url, int *width, int *height);
@@ -100,11 +107,13 @@ struct page_context {
     const char *base_url;
     const struct css *css;
     bool ignore_styles;
+    bool monospace;
     image_size_lookup image_size;
     void *image_context;
 };
 
-struct page *page_from_html(const char *html, int columns, const struct page_context *context);
-struct page *page_from_text(const char *text, int columns);
+struct page *page_from_html(const char *html, int width, const struct page_context *context);
+struct page *page_from_text(const char *text, int width, bool monospace);
+const struct typeface *page_face(const struct page *page, int style);
 const char *page_link(const struct page *page, int link);
 void page_free(struct page *page);

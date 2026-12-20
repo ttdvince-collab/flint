@@ -74,6 +74,7 @@ void kmain(void)
     init_framebuffer();
     disable_smap();
     gdt_init();
+    fpu_init();
     idt_init();
     pic_init();
     pit_init(TIMER_HZ);

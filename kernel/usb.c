@@ -2,6 +2,8 @@
 
 #define MAX_CONTROLLERS 4
 #define MAX_HID 16
+#define MAX_SLOTS 64
+#define MAX_HUB_DEPTH 5
 #define RING_TRBS 256
 #define EVENT_TRBS 256
 
@@ -98,6 +100,12 @@ struct interface_info {
 static struct xhci controllers[MAX_CONTROLLERS];
 static int controller_count;
 static struct hid hids[MAX_HID];
+static struct slot_record {
+    struct xhci *hc;
+    int slot;
+    int root_port;
+} slot_records[MAX_SLOTS];
+static int slot_record_count;
 static int hid_count;
 static bool caps_lock;
 static int repeat_key;
@@ -354,6 +362,11 @@ struct device {
     int slot;
     int port;
     int speed;
+    int route;
+    int depth;
+    int tt_slot;
+    int tt_port;
+    char name[16];
     struct ring control;
     uint8_t *input;
     uint64_t input_phys;
@@ -411,8 +424,9 @@ static bool address_device(struct device *dev)
     ring_init(&dev->control);
     context(hc, dev->input, 0)[1] = 3;
     uint32_t *slot = context(hc, dev->input, 1);
-    slot[0] = (uint32_t)dev->speed << 20 | 1u << 27;
+    slot[0] = (uint32_t)dev->route | (uint32_t)dev->speed << 20 | 1u << 27;
     slot[1] = (uint32_t)dev->port << 16;
+    slot[2] = (uint32_t)dev->tt_slot | (uint32_t)dev->tt_port << 8;
     uint32_t *ep0 = context(hc, dev->input, 2);
     ep0[1] = 3u << 1 | 4u << 3 | (uint32_t)default_packet_size(dev->speed) << 16;
     ep0[2] = (uint32_t)dev->control.phys | 1;
@@ -517,10 +531,85 @@ static bool configure_hids(struct device *dev, struct interface_info *interfaces
         control_transfer(dev, 0x21, 0x0b, 0, (uint16_t)hids[i].interface, 0);
         control_transfer(dev, 0x21, 0x0a, 0, (uint16_t)hids[i].interface, 0);
         hid_queue(&hids[i]);
-        device_add("usb port %d: %s", dev->port, hids[i].kind == HID_KEYBOARD ? "keyboard" : "mouse");
-        kprintf("usb: %s on port %d\n", hids[i].kind == HID_KEYBOARD ? "keyboard" : "mouse", dev->port);
+        device_add("usb %s: %s", dev->name, hids[i].kind == HID_KEYBOARD ? "keyboard" : "mouse");
+        kprintf("usb: %s on port %s\n", hids[i].kind == HID_KEYBOARD ? "keyboard" : "mouse", dev->name);
     }
     return true;
+}
+
+static void setup_device(struct device *dev);
+
+static bool hub_port_status(struct device *hub, int port, uint16_t *status, uint16_t *change)
+{
+    if (!control_transfer(hub, 0xa3, 0, 0, (uint16_t)port, 4))
+        return false;
+    *status = (uint16_t)(hub->data[0] | hub->data[1] << 8);
+    *change = (uint16_t)(hub->data[2] | hub->data[3] << 8);
+    return true;
+}
+
+static void record_slot(struct device *dev)
+{
+    if (slot_record_count < MAX_SLOTS)
+        slot_records[slot_record_count++] = (struct slot_record){ dev->hc, dev->slot, dev->port };
+}
+
+static void probe_hub_port(struct device *hub, int port)
+{
+    uint16_t status, change;
+    if (!hub_port_status(hub, port, &status, &change) || !(status & 1))
+        return;
+    control_transfer(hub, 0x23, 3, 4, (uint16_t)port, 0);
+    for (int i = 0; i < 500 && hub_port_status(hub, port, &status, &change) && !(change & 0x10); i++)
+        delay_ms(1);
+    control_transfer(hub, 0x23, 1, 20, (uint16_t)port, 0);
+    control_transfer(hub, 0x23, 1, 16, (uint16_t)port, 0);
+    delay_ms(10);
+    if (!hub_port_status(hub, port, &status, &change) || !(status & 2))
+        return;
+    int speed = status & 0x200 ? SPEED_LOW : status & 0x400 ? SPEED_HIGH : SPEED_FULL;
+    struct device child = { .hc = hub->hc, .port = hub->port, .speed = speed, .depth = hub->depth + 1,
+                            .route = hub->route | (port < 15 ? port : 15) << (4 * hub->depth),
+                            .tt_slot = hub->tt_slot, .tt_port = hub->tt_port };
+    if (hub->speed == SPEED_HIGH && speed != SPEED_HIGH) {
+        child.tt_slot = hub->slot;
+        child.tt_port = port;
+    }
+    format(child.name, sizeof(child.name), "%s.%d", hub->name, port);
+    child.slot = run_command(hub->hc, 0, TRB_ENABLE_SLOT << 10);
+    if (child.slot <= 0 || child.slot > hub->hc->slots)
+        return;
+    record_slot(&child);
+    setup_device(&child);
+}
+
+static void setup_hub(struct device *hub, int config_value)
+{
+    if (hub->speed > SPEED_HIGH) {
+        device_add("usb %s: usb 3 hub, its devices appear on its usb 2 side", hub->name);
+        return;
+    }
+    if (hub->depth >= MAX_HUB_DEPTH || !control_transfer(hub, 0xa0, 6, 0x2900, 0, 9))
+        return;
+    int ports = hub->data[2];
+    int power_wait = hub->data[5] * 2;
+    struct xhci *hc = hub->hc;
+    uint32_t *control = context(hc, hub->input, 0);
+    control[0] = 0;
+    control[1] = 1;
+    uint32_t *slot = context(hc, hub->input, 1);
+    slot[0] |= 1u << 26;
+    slot[1] = (slot[1] & 0x00ffffff) | (uint32_t)ports << 24;
+    if (run_command(hc, hub->input_phys, TRB_CONFIGURE_ENDPOINT << 10 | (uint32_t)hub->slot << 24) < 0 ||
+        !control_transfer(hub, 0x00, 9, (uint16_t)config_value, 0, 0))
+        return;
+    device_add("usb %s: hub with %d ports", hub->name, ports);
+    kprintf("usb: hub with %d ports on port %s\n", ports, hub->name);
+    for (int port = 1; port <= ports; port++)
+        control_transfer(hub, 0x23, 3, 8, (uint16_t)port, 0);
+    delay_ms(power_wait > 100 ? power_wait : 100);
+    for (int port = 1; port <= ports; port++)
+        probe_hub_port(hub, port);
 }
 
 static void setup_device(struct device *dev)
@@ -540,12 +629,15 @@ static void setup_device(struct device *dev)
         total = PAGE_SIZE;
     if (!control_transfer(dev, 0x80, 6, 0x0200, 0, (uint16_t)total))
         return;
+    if (device_class == 9 || (total > 14 && dev->data[9 + 5] == 9)) {
+        setup_hub(dev, dev->data[5]);
+        return;
+    }
     struct interface_info interfaces[4];
     int count = parse_interfaces(dev->data, total, interfaces, 4);
     if (count && configure_hids(dev, interfaces, count, dev->data[5]))
         return;
-    device_add("usb port %d: %x:%x %s", dev->port, vendor, product,
-               device_class == 9 ? "hub, not supported yet" : "no driver");
+    device_add("usb %s: %x:%x, no driver", dev->name, vendor, product);
 }
 
 static uint32_t port_offset(int port)
@@ -581,9 +673,11 @@ static void probe_port(struct xhci *hc, int port)
     if (!(status & PORT_CCS) || !reset_port(hc, port))
         return;
     struct device dev = { .hc = hc, .port = port, .speed = (int)((read32(hc->op, offset) >> 10) & 0xf) };
+    format(dev.name, sizeof(dev.name), "%d", port);
     dev.slot = run_command(hc, 0, TRB_ENABLE_SLOT << 10);
     if (dev.slot <= 0 || dev.slot > hc->slots)
         return;
+    record_slot(&dev);
     setup_device(&dev);
 }
 
@@ -716,21 +810,28 @@ static void repeat_keys(void)
 
 static void forget_port(struct xhci *hc, int port)
 {
-    int slot = 0;
     int kept = 0;
-    for (int i = 0; i < hid_count; i++) {
-        if (hids[i].hc == hc && hids[i].port == port) {
-            slot = hids[i].slot;
-            device_remove("usb port %d: %s", port, hids[i].kind == HID_KEYBOARD ? "keyboard" : "mouse");
-        } else
+    for (int i = 0; i < hid_count; i++)
+        if (hids[i].hc != hc || hids[i].port != port)
             hids[kept++] = hids[i];
-    }
     hid_count = kept;
-    if (slot) {
-        run_command(hc, 0, TRB_DISABLE_SLOT << 10 | (uint32_t)slot << 24);
-        hc->dcbaa[slot] = 0;
-        kprintf("usb: device on port %d removed\n", port);
+    kept = 0;
+    bool removed = false;
+    for (int i = 0; i < slot_record_count; i++) {
+        struct slot_record *record = &slot_records[i];
+        if (record->hc != hc || record->root_port != port) {
+            slot_records[kept++] = *record;
+            continue;
+        }
+        run_command(hc, 0, TRB_DISABLE_SLOT << 10 | (uint32_t)record->slot << 24);
+        hc->dcbaa[record->slot] = 0;
+        removed = true;
     }
+    slot_record_count = kept;
+    device_remove_prefix("usb %d:", port);
+    device_remove_prefix("usb %d.", port);
+    if (removed)
+        kprintf("usb: devices on port %d removed\n", port);
 }
 
 void usb_poll(void)

@@ -1,12 +1,14 @@
 #include "terminal.h"
+#include "ui.h"
 
 #define TERM_LINES 400
 #define DEFAULT_COLOR 255
-#define FOREGROUND 0xd8dee9
-#define BACKGROUND 0x1b1f27
+#define FOREGROUND 0xe4e6eb
+#define PADDING 12
+#define ROW_HEIGHT 18
 
 struct cell {
-    char ch;
+    uint32_t code;
     uint8_t fg;
     uint8_t bg;
 };
@@ -14,8 +16,8 @@ struct cell {
 enum parse_state { TEXT, ESCAPE, CSI };
 
 static const uint32_t palette[16] = {
-    0x2e3440, 0xe06c75, 0x98c379, 0xe5c07b, 0x61afef, 0xc678dd, 0x56b6c2, 0xd8dee9,
-    0x5c6370, 0xff7b86, 0xb5e890, 0xffd479, 0x82c4ff, 0xdf9cf2, 0x7fd8e2, 0xffffff,
+    0x3b3f4a, 0xff6b6b, 0x8ce99a, 0xffd43b, 0x74c0fc, 0xda77f2, 0x66d9e8, 0xe4e6eb,
+    0x868e96, 0xff8787, 0xb2f2bb, 0xffe066, 0xa5d8ff, 0xe599f7, 0x99e9f2, 0xffffff,
 };
 
 static struct cell lines[TERM_LINES][TERM_COLS];
@@ -26,6 +28,23 @@ static uint8_t background = DEFAULT_COLOR;
 static enum parse_state state;
 static int params[4];
 static int param_count;
+static uint32_t pending_code;
+static int pending_bytes;
+
+int terminal_cell_width(void)
+{
+    return (ui_advance(&face_mono, 'M') + 32) >> 6;
+}
+
+int terminal_pixel_width(void)
+{
+    return TERM_COLS * terminal_cell_width() + PADDING * 2;
+}
+
+int terminal_pixel_height(int rows)
+{
+    return rows * ROW_HEIGHT + PADDING * 2;
+}
 
 void terminal_clear(void)
 {
@@ -45,11 +64,11 @@ static void new_line(void)
     memset(lines[TERM_LINES - 1], 0, sizeof(lines[0]));
 }
 
-static void put_char(char c)
+static void put_code(uint32_t code)
 {
     if (column >= TERM_COLS)
         new_line();
-    lines[line_count - 1][column++] = (struct cell){ c, foreground, background };
+    lines[line_count - 1][column++] = (struct cell){ code, foreground, background };
 }
 
 static void apply_style(int code)
@@ -94,6 +113,18 @@ static void parse_csi(char c)
     state = TEXT;
 }
 
+static void feed_utf8(unsigned char c)
+{
+    if (pending_bytes && (c & 0xc0) == 0x80) {
+        pending_code = pending_code << 6 | (c & 0x3f);
+        if (--pending_bytes == 0)
+            put_code(pending_code);
+        return;
+    }
+    pending_bytes = c >= 0xf0 ? 3 : c >= 0xe0 ? 2 : 1;
+    pending_code = c & (c >= 0xf0 ? 0x07 : c >= 0xe0 ? 0x0f : 0x1f);
+}
+
 static void feed_char(char c)
 {
     switch (state) {
@@ -108,16 +139,22 @@ static void feed_char(char c)
     case TEXT:
         break;
     }
+    unsigned char byte = (unsigned char)c;
+    if (byte >= 0x80) {
+        feed_utf8(byte);
+        return;
+    }
+    pending_bytes = 0;
     if (c == 0x1b)
         state = ESCAPE;
     else if (c == '\n')
         new_line();
     else if (c == '\t')
         do
-            put_char(' ');
+            put_code(' ');
         while (column % 4);
     else if (c >= ' ')
-        put_char(c);
+        put_code((uint32_t)c);
 }
 
 void terminal_feed(const char *text, size_t length)
@@ -133,31 +170,36 @@ static uint32_t color_of(uint8_t index, uint32_t fallback)
 
 static void draw_row(struct surface *s, int x, int y, const struct cell *row)
 {
+    int cell = terminal_cell_width();
     for (int i = 0; i < TERM_COLS; i++) {
-        if (!row[i].ch)
+        if (!row[i].code)
             continue;
-        int px = x + i * FONT_WIDTH;
+        int px = x + i * cell;
         if (row[i].bg != DEFAULT_COLOR)
-            gfx_fill(s, px, y, FONT_WIDTH, FONT_HEIGHT, color_of(row[i].bg, BACKGROUND));
-        if (row[i].ch != ' ')
-            gfx_char(s, px, y, row[i].ch, color_of(row[i].fg, FOREGROUND), 1);
+            gfx_fill(s, px, y, cell, ROW_HEIGHT, color_of(row[i].bg, 0));
+        if (row[i].code == ' ')
+            continue;
+        char text[4];
+        int length = ui_encode(row[i].code, text);
+        bool bright = row[i].fg != DEFAULT_COLOR && row[i].fg >= 8;
+        ui_text_n(s, px, y + 1, text, (size_t)length, bright ? &face_mono_bold : &face_mono,
+                  color_of(row[i].fg, FOREGROUND));
     }
 }
 
 void terminal_draw(struct surface *s, int x, int y, int w, int h, const char *input)
 {
-    gfx_fill(s, x, y, w, h, BACKGROUND);
-    int visible = (h - 8) / FONT_HEIGHT - 1;
+    (void)w;
+    int visible = (h - PADDING * 2) / ROW_HEIGHT - 1;
     if (visible < 1)
         return;
     int first = line_count > visible ? line_count - visible : 0;
-    int row_y = y + 4;
-    for (int i = first; i < line_count; i++, row_y += FONT_HEIGHT)
-        draw_row(s, x + 6, row_y, lines[i]);
-    int prompt_y = y + 4 + visible * FONT_HEIGHT;
-    gfx_text(s, x + 6, prompt_y, "flint>", palette[11], 1);
-    gfx_text(s, x + 6 + 7 * FONT_WIDTH, prompt_y, input, FOREGROUND, 1);
-    int caret_x = x + 6 + (7 + (int)strlen(input)) * FONT_WIDTH;
+    int row_y = y + PADDING;
+    for (int i = first; i < line_count; i++, row_y += ROW_HEIGHT)
+        draw_row(s, x + PADDING, row_y, lines[i]);
+    int prompt_y = y + PADDING + visible * ROW_HEIGHT + 1;
+    int text_x = ui_text(s, x + PADDING, prompt_y, "flint \xe2\x80\xba ", &face_mono_bold, palette[10]);
+    int caret_x = ui_text(s, text_x, prompt_y, input, &face_mono, FOREGROUND);
     if (uptime_ms() / 500 % 2 == 0)
-        gfx_fill(s, caret_x, prompt_y + 2, FONT_WIDTH, FONT_HEIGHT - 4, FOREGROUND);
+        gfx_fill(s, caret_x + 1, prompt_y, 2, ROW_HEIGHT - 2, 0x74c0fc);
 }

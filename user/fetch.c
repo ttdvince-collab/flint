@@ -4,30 +4,6 @@
 #define RESET "\x1b[0m"
 #define INFO_LINES 13
 
-static void cpuid(uint32_t leaf, uint32_t out[4])
-{
-    __asm__ volatile("cpuid" : "=a"(out[0]), "=b"(out[1]), "=c"(out[2]), "=d"(out[3]) : "a"(leaf), "c"(0));
-}
-
-static void cpu_name(char *name, size_t size)
-{
-    uint32_t regs[4];
-    char brand[49] = { 0 };
-    cpuid(0x80000000, regs);
-    if (regs[0] < 0x80000004) {
-        str_copy(name, "unknown x86_64", size);
-        return;
-    }
-    for (uint32_t i = 0; i < 3; i++) {
-        cpuid(0x80000002 + i, regs);
-        memcpy(brand + i * 16, regs, 16);
-    }
-    const char *start = brand;
-    while (*start == ' ')
-        start++;
-    str_copy(name, start, size);
-}
-
 static void uptime_text(char *text, size_t size, uint64_t ms)
 {
     uint64_t seconds = ms / 1000;

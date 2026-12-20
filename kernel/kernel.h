@@ -80,6 +80,8 @@ void kprintf(const char *fmt, ...);
 __attribute__((noreturn)) void panic(const char *fmt, ...);
 
 void gdt_init(void);
+void fpu_init(void);
+void fpu_initial_state(uint8_t *state);
 void tss_set_kernel_stack(uint64_t top);
 void idt_init(void);
 void pic_init(void);
@@ -147,7 +149,10 @@ struct open_file {
     size_t offset;
 };
 
+#define FPU_STATE_SIZE 512
+
 struct process {
+    uint8_t fpu[FPU_STATE_SIZE] __attribute__((aligned(16)));
     int pid;
     enum flint_proc_state state;
     char name[32];
@@ -196,7 +201,7 @@ void *pci_map_bar(const struct pci_device *dev, int index, size_t length);
 void *vmm_map_mmio(uint64_t phys, size_t length);
 
 void device_add(const char *fmt, ...);
-void device_remove(const char *fmt, ...);
+void device_remove_prefix(const char *fmt, ...);
 int device_list(char (*out)[FLINT_DEVICE_NAME], int max);
 
 void usb_init(void);

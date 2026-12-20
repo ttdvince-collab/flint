@@ -1,0 +1,58 @@
+#pragma once
+
+#include "flint.h"
+
+struct glyph {
+    uint32_t code;
+    int16_t left;
+    int16_t top;
+    uint16_t width;
+    uint16_t height;
+    uint16_t advance;
+    uint32_t offset;
+};
+
+struct typeface {
+    int size;
+    int ascent;
+    int descent;
+    int glyph_count;
+    const struct glyph *glyphs;
+    const unsigned char *alpha;
+};
+
+struct icon {
+    int width;
+    int height;
+    int channels;
+    const unsigned char *pixels;
+};
+
+extern const struct typeface face_ui, face_ui_bold, face_small, face_title, face_h1, face_h2, face_h3, face_large,
+    face_mono, face_mono_bold;
+extern const struct icon icon_back, icon_forward, icon_reload, icon_home, icon_lock, icon_plus, app_browser,
+    app_terminal, app_files, app_about, app_about_large, icon_file, icon_program, icon_menu_logo, cursor_arrow;
+
+uint32_t ui_decode(const char **cursor);
+int ui_encode(uint32_t code, char *out);
+const struct glyph *ui_glyph(const struct typeface *face, uint32_t code);
+int ui_advance(const struct typeface *face, uint32_t code);
+int ui_text_width_n(const struct typeface *face, const char *text, size_t length);
+int ui_text_width(const struct typeface *face, const char *text);
+int ui_line_height(const struct typeface *face);
+int ui_text_n(struct surface *s, int x, int top, const char *text, size_t length, const struct typeface *face,
+              uint32_t color);
+int ui_text(struct surface *s, int x, int top, const char *text, const struct typeface *face, uint32_t color);
+void ui_text_center(struct surface *s, int x, int top, int width, const char *text, const struct typeface *face,
+                    uint32_t color);
+size_t ui_fit(const struct typeface *face, const char *text, int width);
+
+struct surface ui_clip(const struct surface *s, int x, int y, int w, int h);
+uint32_t ui_mix(uint32_t below, uint32_t color, int alpha);
+void ui_tint(struct surface *s, int x, int y, int w, int h, uint32_t color, int alpha);
+void ui_round_rect(struct surface *s, int x, int y, int w, int h, int radius, uint32_t color);
+void ui_round_frame(struct surface *s, int x, int y, int w, int h, int radius, uint32_t color);
+void ui_round_tint(struct surface *s, int x, int y, int w, int h, int radius, uint32_t color, int alpha);
+void ui_circle(struct surface *s, int x, int y, int diameter, uint32_t color);
+void ui_shadow(struct surface *s, int x, int y, int w, int h, int radius, int size, int strength, int offset);
+void ui_icon(struct surface *s, int x, int y, const struct icon *icon, uint32_t tint);
