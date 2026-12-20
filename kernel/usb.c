@@ -42,6 +42,10 @@
 #define SPEED_LOW 2
 #define SPEED_HIGH 3
 
+#define MAX_STORAGE 2
+#define STORAGE_PAGES 16
+#define TRB_ISP (1u << 2)
+
 #define HID_KEYBOARD 1
 #define HID_MOUSE 2
 
@@ -119,6 +123,14 @@ static void delay_ms(int ms)
 {
     for (int i = 0; i < ms * 1000; i++)
         inb(0x80);
+}
+
+static void put32le(uint8_t *p, uint32_t value)
+{
+    p[0] = (uint8_t)value;
+    p[1] = (uint8_t)(value >> 8);
+    p[2] = (uint8_t)(value >> 16);
+    p[3] = (uint8_t)(value >> 24);
 }
 
 static uint32_t read32(volatile uint8_t *base, uint32_t offset)
@@ -326,7 +338,7 @@ static void dispatch_event(struct xhci *hc, const struct trb *event)
         hc->pending_ports |= 1ULL << ((event->param >> 24) & 0x3f);
 }
 
-static bool wait_event(struct xhci *hc, uint32_t type, uint64_t command, int slot, struct trb *result)
+static bool wait_event(struct xhci *hc, uint32_t type, uint64_t key, int slot, struct trb *result)
 {
     for (int spin = 0; spin < 1000000; spin++) {
         struct trb event;
@@ -335,9 +347,9 @@ static bool wait_event(struct xhci *hc, uint32_t type, uint64_t command, int slo
             continue;
         }
         bool match = trb_type(&event) == type &&
-                     (type == TRB_COMMAND_COMPLETION ? event.param == command
+                     (type == TRB_COMMAND_COMPLETION ? event.param == key
                                                      : (int)(event.control >> 24) == slot &&
-                                                           ((event.control >> 16) & 0x1f) == 1);
+                                                           ((event.control >> 16) & 0x1f) == key);
         if (match) {
             *result = event;
             return true;
@@ -392,7 +404,7 @@ static bool control_transfer(struct device *dev, uint8_t type, uint8_t request, 
     ring_push(&dev->control, 0, 0, TRB_STATUS << 10 | TRB_IOC | (length && in ? 0 : TRB_DIR_IN));
     ring_doorbell(dev->hc, dev->slot, 1);
     struct trb event;
-    if (!wait_event(dev->hc, TRB_TRANSFER_EVENT, 0, dev->slot, &event))
+    if (!wait_event(dev->hc, TRB_TRANSFER_EVENT, 1, dev->slot, &event))
         return false;
     uint32_t code = completion_code(&event);
     return code == CC_SUCCESS || code == CC_SHORT_PACKET;
@@ -539,6 +551,204 @@ static bool configure_hids(struct device *dev, struct interface_info *interfaces
 
 static void setup_device(struct device *dev);
 
+struct storage_info {
+    int interface;
+    int in_endpoint;
+    int out_endpoint;
+    int in_packet;
+    int out_packet;
+};
+
+struct usb_storage {
+    struct block_device block;
+    struct device dev;
+    struct ring in_ring;
+    struct ring out_ring;
+    int in_dci;
+    int out_dci;
+    uint8_t *command;
+    uint64_t command_phys;
+    uint8_t *buffer;
+    uint64_t buffer_phys;
+    uint32_t tag;
+};
+
+static struct usb_storage storages[MAX_STORAGE];
+static int storage_count;
+
+static bool parse_storage(const uint8_t *config, int total, struct storage_info *out)
+{
+    bool inside = false;
+    memset(out, 0, sizeof(*out));
+    for (int offset = 0; offset + 2 <= total && config[offset] >= 2; offset += config[offset]) {
+        const uint8_t *desc = config + offset;
+        if (desc[1] == 4) {
+            if (out->in_endpoint && out->out_endpoint)
+                return true;
+            inside = desc[5] == 8 && desc[6] == 6 && desc[7] == 0x50;
+            out->interface = desc[2];
+        } else if (desc[1] == 5 && inside && (desc[3] & 3) == 2) {
+            int packet = (desc[4] | desc[5] << 8) & 0x7ff;
+            if (desc[2] & 0x80) {
+                out->in_endpoint = desc[2] & 0x0f;
+                out->in_packet = packet;
+            } else {
+                out->out_endpoint = desc[2] & 0x0f;
+                out->out_packet = packet;
+            }
+        }
+    }
+    return out->in_endpoint && out->out_endpoint;
+}
+
+static void bulk_context(struct device *dev, int dci, int type, int packet, struct ring *ring)
+{
+    ring_init(ring);
+    uint32_t *ep = context(dev->hc, dev->input, dci + 1);
+    memset(ep, 0, (size_t)dev->hc->context_size);
+    ep[1] = 3u << 1 | (uint32_t)type << 3 | (uint32_t)packet << 16;
+    ep[2] = (uint32_t)ring->phys | 1;
+    ep[3] = (uint32_t)(ring->phys >> 32);
+    ep[4] = 3072;
+}
+
+static bool bulk(struct usb_storage *storage, bool in, uint64_t phys, uint32_t length)
+{
+    struct ring *ring = in ? &storage->in_ring : &storage->out_ring;
+    int dci = in ? storage->in_dci : storage->out_dci;
+    ring_push(ring, phys, length, TRB_NORMAL << 10 | TRB_IOC | TRB_ISP);
+    ring_doorbell(storage->dev.hc, storage->dev.slot, (uint32_t)dci);
+    struct trb event;
+    if (!wait_event(storage->dev.hc, TRB_TRANSFER_EVENT, (uint64_t)dci, storage->dev.slot, &event))
+        return false;
+    uint32_t code = completion_code(&event);
+    return code == CC_SUCCESS || code == CC_SHORT_PACKET;
+}
+
+static bool scsi(struct usb_storage *storage, const uint8_t *cdb, int cdb_length, uint32_t data_length, bool in)
+{
+    uint8_t *cbw = storage->command;
+    memset(cbw, 0, 31);
+    put32le(cbw, 0x43425355);
+    put32le(cbw + 4, ++storage->tag);
+    put32le(cbw + 8, data_length);
+    cbw[12] = in ? 0x80 : 0;
+    cbw[14] = (uint8_t)cdb_length;
+    memcpy(cbw + 15, cdb, (size_t)cdb_length);
+    if (!bulk(storage, false, storage->command_phys, 31))
+        return false;
+    if (data_length && !bulk(storage, in, storage->buffer_phys, data_length))
+        return false;
+    uint8_t *csw = storage->command + 64;
+    memset(csw, 0, 13);
+    if (!bulk(storage, true, storage->command_phys + 64, 13))
+        return false;
+    return csw[0] == 'U' && csw[1] == 'S' && csw[2] == 'B' && csw[3] == 'S' && csw[12] == 0;
+}
+
+static uint32_t get32be(const uint8_t *p)
+{
+    return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+}
+
+static bool storage_io(struct usb_storage *storage, uint8_t opcode, uint64_t lba, uint32_t count)
+{
+    uint8_t cdb[10] = { opcode, 0, (uint8_t)(lba >> 24), (uint8_t)(lba >> 16), (uint8_t)(lba >> 8), (uint8_t)lba,
+                        0, (uint8_t)(count >> 8), (uint8_t)count, 0 };
+    return scsi(storage, cdb, 10, count * storage->block.sector_size, opcode == 0x28);
+}
+
+static uint32_t storage_chunk(struct usb_storage *storage)
+{
+    return STORAGE_PAGES * PAGE_SIZE / storage->block.sector_size;
+}
+
+static bool storage_read(struct block_device *block, uint64_t lba, uint32_t count, void *buffer)
+{
+    struct usb_storage *storage = block->driver;
+    while (count) {
+        uint32_t chunk = count < storage_chunk(storage) ? count : storage_chunk(storage);
+        if (!storage_io(storage, 0x28, lba, chunk))
+            return false;
+        memcpy(buffer, storage->buffer, chunk * block->sector_size);
+        buffer = (uint8_t *)buffer + chunk * block->sector_size;
+        lba += chunk;
+        count -= chunk;
+    }
+    return true;
+}
+
+static bool storage_write(struct block_device *block, uint64_t lba, uint32_t count, const void *buffer)
+{
+    struct usb_storage *storage = block->driver;
+    while (count) {
+        uint32_t chunk = count < storage_chunk(storage) ? count : storage_chunk(storage);
+        memcpy(storage->buffer, buffer, chunk * block->sector_size);
+        if (!storage_io(storage, 0x2a, lba, chunk))
+            return false;
+        buffer = (const uint8_t *)buffer + chunk * block->sector_size;
+        lba += chunk;
+        count -= chunk;
+    }
+    return true;
+}
+
+static bool storage_ready(struct usb_storage *storage)
+{
+    static const uint8_t test_unit_ready[6] = { 0 };
+    static const uint8_t request_sense[6] = { 0x03, 0, 0, 0, 18, 0 };
+    for (int attempt = 0; attempt < 10; attempt++) {
+        if (scsi(storage, test_unit_ready, 6, 0, false))
+            return true;
+        scsi(storage, request_sense, 6, 18, true);
+        delay_ms(100);
+    }
+    return false;
+}
+
+static void setup_storage(struct device *dev, const struct storage_info *info, int config_value)
+{
+    if (storage_count == MAX_STORAGE)
+        return;
+    struct usb_storage *storage = &storages[storage_count];
+    memset(storage, 0, sizeof(*storage));
+    storage->dev = *dev;
+    struct device *copy = &storage->dev;
+    storage->in_dci = info->in_endpoint * 2 + 1;
+    storage->out_dci = info->out_endpoint * 2;
+    uint32_t *control = context(dev->hc, copy->input, 0);
+    control[0] = 0;
+    control[1] = 1u | 1u << storage->in_dci | 1u << storage->out_dci;
+    bulk_context(copy, storage->out_dci, 2, info->out_packet, &storage->out_ring);
+    bulk_context(copy, storage->in_dci, 6, info->in_packet, &storage->in_ring);
+    int last = storage->in_dci > storage->out_dci ? storage->in_dci : storage->out_dci;
+    uint32_t *slot = context(dev->hc, copy->input, 1);
+    slot[0] = (slot[0] & ~(0x1fu << 27)) | (uint32_t)last << 27;
+    void *virt;
+    storage->command_phys = alloc_page(&virt);
+    storage->command = virt;
+    storage->buffer_phys = pmm_alloc_contiguous(STORAGE_PAGES);
+    if (!storage->buffer_phys ||
+        run_command(dev->hc, copy->input_phys, TRB_CONFIGURE_ENDPOINT << 10 | (uint32_t)copy->slot << 24) < 0 ||
+        !control_transfer(copy, 0x00, 9, (uint16_t)config_value, 0, 0) || !storage_ready(storage))
+        return;
+    storage->buffer = phys_to_virt(storage->buffer_phys);
+    static const uint8_t read_capacity[10] = { 0x25 };
+    if (!scsi(storage, read_capacity, 10, 8, true))
+        return;
+    storage->block.sectors = (uint64_t)get32be(storage->buffer) + 1;
+    storage->block.sector_size = get32be(storage->buffer + 4);
+    if (storage->block.sector_size < 512 || storage->block.sector_size > PAGE_SIZE)
+        return;
+    storage->block.read = storage_read;
+    storage->block.write = storage_write;
+    storage->block.driver = storage;
+    format(storage->block.name, sizeof(storage->block.name), "usb%d", storage_count);
+    storage_count++;
+    device_add("usb %s: storage, %s", dev->name, storage->block.name);
+    block_register(&storage->block);
+}
+
 static bool hub_port_status(struct device *hub, int port, uint16_t *status, uint16_t *change)
 {
     if (!control_transfer(hub, 0xa3, 0, 0, (uint16_t)port, 4))
@@ -631,6 +841,11 @@ static void setup_device(struct device *dev)
         return;
     if (device_class == 9 || (total > 14 && dev->data[9 + 5] == 9)) {
         setup_hub(dev, dev->data[5]);
+        return;
+    }
+    struct storage_info storage;
+    if (parse_storage(dev->data, total, &storage)) {
+        setup_storage(dev, &storage, dev->data[5]);
         return;
     }
     struct interface_info interfaces[4];

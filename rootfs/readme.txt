@@ -14,6 +14,7 @@ try these in the terminal:
   ls             list files
   write note.txt anything you like
   cat note.txt
+  cp note.txt disk/note.txt   keep a file on a FAT32 volume labeled FLINT
   ps             list processes
   reboot         restart the machine
   shutdown       power the machine off

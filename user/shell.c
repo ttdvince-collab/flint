@@ -9,7 +9,7 @@ static void command_help(int argc, char **argv)
 {
     (void)argc;
     (void)argv;
-    puts("commands: help ls cat write rm ps run net lsdev echo uptime clear reboot shutdown");
+    puts("commands: help ls cat write cp rm ps run net lsdev echo uptime clear reboot shutdown");
     puts("programs: fetch web browser hello crash");
     puts("any program in bin/ can be started by name, for example: web example.com");
 }
@@ -64,6 +64,33 @@ static void command_write(int argc, char **argv)
     }
     close(fd);
     printf("wrote %s\n", argv[1]);
+}
+
+static void command_cp(int argc, char **argv)
+{
+    if (argc < 3) {
+        puts("usage: cp <from> <to>");
+        return;
+    }
+    int from = open(argv[1], 0);
+    if (from < 0) {
+        printf("cp: %s: no such file\n", argv[1]);
+        return;
+    }
+    int to = open(argv[2], FLINT_O_CREATE);
+    if (to < 0) {
+        close(from);
+        printf("cp: cannot create %s\n", argv[2]);
+        return;
+    }
+    char buffer[4096];
+    long count;
+    long total = 0;
+    while ((count = read(from, buffer, sizeof(buffer))) > 0)
+        total += write(to, buffer, (size_t)count);
+    close(from);
+    close(to);
+    printf("copied %ld bytes to %s\n", total, argv[2]);
 }
 
 static void command_rm(int argc, char **argv)
@@ -182,7 +209,7 @@ struct command {
 
 static const struct command commands[] = {
     { "help", command_help }, { "ls", command_ls },         { "cat", command_cat },
-    { "write", command_write }, { "rm", command_rm },       { "ps", command_ps },
+    { "write", command_write }, { "cp", command_cp }, { "rm", command_rm },       { "ps", command_ps },
     { "echo", command_echo },   { "uptime", command_uptime }, { "clear", command_clear },
     { "run", command_run },     { "net", command_net },       { "lsdev", command_lsdev },
     { "reboot", command_reboot }, { "shutdown", command_shutdown },

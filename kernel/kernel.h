@@ -127,6 +127,7 @@ struct file_node {
     uint8_t *data;
     size_t size;
     size_t capacity;
+    bool dirty;
     struct file_node *next;
 };
 
@@ -203,6 +204,25 @@ void *vmm_map_mmio(uint64_t phys, size_t length);
 void device_add(const char *fmt, ...);
 void device_remove_prefix(const char *fmt, ...);
 int device_list(char (*out)[FLINT_DEVICE_NAME], int max);
+
+struct block_device {
+    char name[16];
+    uint64_t sectors;
+    uint32_t sector_size;
+    bool (*read)(struct block_device *dev, uint64_t lba, uint32_t count, void *buffer);
+    bool (*write)(struct block_device *dev, uint64_t lba, uint32_t count, const void *buffer);
+    void *driver;
+};
+
+void block_register(struct block_device *dev);
+void storage_init(void);
+void ahci_init(void);
+void nvme_init(void);
+bool fat_mount(struct block_device *dev, uint64_t start);
+bool fat_save(const char *name, const uint8_t *data, size_t size);
+bool fat_delete(const char *name);
+bool fat_owns(const char *path);
+const char *fat_name(const char *path);
 
 void usb_init(void);
 void usb_poll(void);

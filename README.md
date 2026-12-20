@@ -14,9 +14,10 @@ runs as an ordinary user process.
 flint is not built on Linux or any other kernel. Once it boots, every driver, the scheduler,
 memory management, the network stack and the desktop are flint's own code. Linux is only
 the build machine that runs the compiler, the way a workshop is not part of the table built
-in it. Two outside projects end up inside the image, both fetched by `make` and neither of
-them a kernel: the Limine bootloader, the BearSSL library that the browser uses for TLS, and
-stb_image, a public domain decoder the browser uses for PNG, JPEG, GIF and BMP images.
+in it. A few outside projects end up inside the image, all fetched by `make` and none of them
+a kernel: the Limine bootloader, the BearSSL library that the browser uses for TLS, stb_image
+for PNG, JPEG, GIF and BMP, and nanosvg for SVG. The Inter and JetBrains Mono fonts are turned
+into bitmaps at build time.
 
 ## What it does
 
@@ -25,15 +26,16 @@ stb_image, a public domain decoder the browser uses for PNG, JPEG, GIF and BMP i
 | Boot | Limine protocol (BIOS and UEFI), 32-bit framebuffer, boot splash with the flint logo, serial log on COM1 |
 | CPU | GDT with TSS and a double-fault IST stack, IDT with 256 NASM stubs, remapped 8259 PIC, 1000 Hz PIT |
 | Memory | bitmap physical allocator built from the Limine memory map, 4-level paging with one address space per process, first-fit kernel heap |
-| Input | PS/2 keyboard and mouse with scroll wheel, and USB keyboards and mice through an xHCI driver (boot protocol, key repeat, hot-plug) |
+| Input | PS/2 keyboard and mouse with scroll wheel, and USB keyboards and mice through an xHCI driver, also behind USB 2 hubs (boot protocol, key repeat, hot-plug on the computer's own ports) |
+| Storage | SATA (AHCI), NVMe and USB sticks (bulk-only mass storage), MBR and GPT partition tables, a FAT32 driver that reads and writes long file names |
 | Hardware | PCI bus scan, ACPI tables for power off and reset, `lsdev` lists every PCI and USB device found |
 | Clock | CMOS real-time clock for the date, PIT for uptime, an entropy pool fed by RDRAND when present and by interrupt timing |
-| Processes | ELF64 loader, preemptive round-robin scheduler, ring 3 with per-process kernel stacks, sleep, wait, exit, command-line arguments, faulting processes are killed without stopping the kernel |
+| Processes | ELF64 loader, preemptive round-robin scheduler, ring 3 with per-process kernel stacks and saved FPU/SSE state, sleep, wait, exit, command-line arguments, faulting processes are killed without stopping the kernel |
 | Syscalls | `int 0x80`: files, processes, clock, randomness, memory, framebuffer, input, console, system info, DNS, TCP and app windows |
-| Filesystem | in-memory filesystem loaded from a USTAR initrd; files can be created, written, read, listed and deleted while running |
+| Filesystem | in-memory filesystem loaded from a USTAR initrd, plus `disk/` for files on a FAT32 volume labeled FLINT: they load at boot and are written back when a program closes them |
 | Network | Intel e1000 and e1000e family (82540 through I219), Realtek RTL8111/8168/8169, Ethernet, ARP, IPv4, UDP, DHCP client, DNS resolver, TCP client with retransmission |
-| Web | HTTP/1.1 and HTTPS (TLS 1.2 through BearSSL, certificates checked against the Mozilla roots), kept-alive connections, gzip, redirects, chunked transfers, GET and POST forms, an HTML layout engine with links, headings, lists, code, tables, PNG/JPEG/GIF/BMP images, and the `display:none` rules from a page's stylesheets |
-| Desktop | userspace compositor with draggable windows, windows owned by other processes, taskbar, uptime clock, mouse cursor, a terminal with ANSI colors, a file browser and an about window |
+| Web | HTTP/1.1 and HTTPS (TLS 1.2 through BearSSL, certificates checked against the Mozilla roots), kept-alive connections, gzip, redirects, chunked transfers, GET and POST forms, an HTML layout engine with proportional fonts, links, headings, lists, code, tables, PNG/JPEG/GIF/BMP/SVG images, and the `display:none` rules from a page's stylesheets |
+| Desktop | userspace compositor with anti-aliased Inter and JetBrains Mono text, rounded windows with soft shadows, close, minimize and zoom buttons, a translucent menu bar with the date and network address, a dock with app icons, a terminal with ANSI colors and UTF-8, a file browser and an about window |
 | Programs | `browser` (a windowed web browser), `web` (fetch a page into the terminal), `fetch` (system info next to an ASCII flint logo), `hello`, `crash` |
 
 ## Building
@@ -41,12 +43,13 @@ stb_image, a public domain decoder the browser uses for PNG, JPEG, GIF and BMP i
 flint builds on Linux or WSL. On Debian or Ubuntu:
 
 ```sh
-sudo apt install build-essential clang lld nasm xorriso git curl python3 python3-pil console-setup-linux ca-certificates qemu-system-x86 ovmf
+sudo apt install build-essential clang lld nasm xorriso git curl python3 python3-pil python3-fonttools fonts-inter fonts-jetbrains-mono console-setup-linux ca-certificates qemu-system-x86 ovmf
 make
 ```
 
 The first `make` downloads the Limine v9 binary release into `limine/`, BearSSL v0.6 into
-`bearssl/` and a pinned stb_image into `stb/`, builds BearSSL for flint, and turns the system's CA bundle into the browser's
+`bearssl/`, and pinned versions of stb_image into `stb/` and nanosvg into `nanosvg/`. It builds
+BearSSL for flint, bakes the fonts and icons, and turns the system's CA bundle into the browser's
 list of trusted root certificates. The result is
 `flint.iso`, a hybrid image that boots from CD or USB on BIOS and UEFI machines.
 
@@ -65,13 +68,22 @@ On Windows with QEMU installed and the ISO built through WSL:
 
 Click inside the QEMU window to give the mouse to flint. Ctrl+Alt+G gives it back.
 
+To keep files between runs, give QEMU a disk with a FAT32 volume labeled `FLINT`, and add
+`-boot d` so it still starts from the CD:
+
+```sh
+truncate -s 64M disk.img && mkfs.vfat -F 32 -n FLINT disk.img
+qemu-system-x86_64 -M q35 -m 512M -nic user,model=e1000 -cdrom flint.iso -boot d \
+    -drive file=disk.img,if=none,id=d0,format=raw -device ide-hd,drive=d0,bus=ide.1
+```
+
 ## Using the desktop
 
 Type in the terminal window:
 
 ```
 help                 list commands
-browser              open the web browser, also on the taskbar as "+ browser"
+browser              open the web browser, also in the dock
 browser news.ycombinator.com   open the browser at an address
 fetch                system info with the flint logo
 web en.wikipedia.org/wiki/Linux   load a page into the terminal as text
@@ -80,28 +92,37 @@ web -d q=flint html.duckduckgo.com/html/   send a form with POST
 net                  show the network card and the address DHCP assigned
 lsdev                list the PCI and USB devices flint found
 reboot, shutdown     restart or power off the machine
-ls, cat, write, rm   work with files
+ls, cat, write, cp, rm   work with files, for example: cp bin/fetch disk/fetch
 ps                   list processes
 hello                run a background program that prints every half second
 crash                run a program that faults, to see the kernel survive it
 ```
 
-Click a file in the files window to open it, or a program to run it. Drag windows by their
-title bars, close them with the red button, and bring them back from the taskbar.
+Click a file in the Files window to open it, or a program to run it. Drag windows by their
+title bars. The red button closes a window, the yellow one hides it, and the green one makes a
+built-in window fill the screen. The dock at the bottom opens Files, Terminal, the browser and
+About flint, and shows a dot under the ones that are open.
 
-In the browser, click the address bar or press `/` to type an address, and press Enter.
+In the browser, the toolbar has back, forward, reload and home buttons. Click the address bar
+or press `/` to type an address, and press Enter.
 Click links and linked images to follow them. Click a text box to type in it, Tab moves to the
 next box, Enter submits the form. Checkboxes, radio buttons and submit buttons work by
 clicking. The start page has a Wikipedia and a DuckDuckGo search box. The mouse wheel, arrows,
-Page Up, Page Down, Home, End and space scroll. Backspace goes back.
+Page Up, Page Down, Home, End and space scroll, also while images are still loading. Clicking
+something while a page loads stops the download. Backspace goes back.
 
 ## Running on a real PC
 
 Write `flint.iso` to a USB stick with `dd` on Linux or Rufus in DD mode on Windows, then boot
 from it. Turn off Secure Boot, since Limine is not signed. flint needs a 32-bit framebuffer,
 which every UEFI firmware and nearly every BIOS gives. For input it uses USB keyboards and
-mice plugged into ports on the computer, or PS/2. For the network it needs a wired Intel or
+mice, directly or through a USB 2 hub, or PS/2. For the network it needs a wired Intel or
 Realtek card from the list above.
+
+To keep files, format a USB stick or a spare partition as FAT32 with the volume label `FLINT`
+(on Windows: right-click the drive, Format, FAT32, label FLINT). flint only ever writes to a
+volume with that label, so other disks and partitions are never touched. Plug USB sticks in
+before booting.
 
 ## Layout
 
@@ -111,7 +132,7 @@ common/    string, formatting and drawing code shared by kernel and userspace
 include/   headers shared by kernel and userspace, including the syscall ABI
 user/      userspace runtime, desktop, shell, terminal, web stack, browser and programs
 rootfs/    files copied into the initrd
-tools/     build-time generator for the font, logo images and ASCII logo
+tools/     build-time generators for the fonts, icons, logo images and ASCII logo
 assets/    the flint logo
 ```
 
@@ -120,53 +141,54 @@ assets/    the flint logo
 Everything below was run in QEMU 11.1 (`-M q35 -m 512M`):
 
 - boots with SeaBIOS and with OVMF (UEFI)
-- the boot splash shows the logo and the kernel log, then the desktop starts
-- keyboard input, every shell command listed above, and window dragging, closing and
-  reopening with the mouse
-- a USB keyboard and a USB mouse on QEMU's xHCI controller with the PS/2 controller switched
-  off (`-machine i8042=off -device qemu-xhci -device usb-kbd -device usb-mouse`), including
-  unplugging the keyboard and plugging a new one in while running
+- the boot splash, then the desktop with the menu bar, dock, terminal and Files window
+- keyboard input, every shell command listed above, window dragging, closing, hiding and
+  reopening from the dock
+- a USB keyboard and mouse with the PS/2 controller switched off, plugged straight in and
+  behind QEMU's `usb-hub`, and unplugging the keyboard and plugging a new one in while running
 - `shutdown` powering QEMU off through ACPI with SeaBIOS, and `reboot` resetting it with OVMF
 - networking on both `model=e1000` and `model=e1000e`
-- several processes running together, sleeping and exiting, and a faulting process being
-  killed while the desktop keeps running
-- DHCP, DNS and HTTP downloads of example.com, info.cern.ch, neverssl.com and
-  textfiles.com, including two downloads running at the same time
-- HTTPS pages from Wikipedia (the Linux and Cat articles with 34 and 50 images), Hacker
-  News, NPR text, GitHub and example.com, in both the browser and `web`
+- a FAT32 FLINT volume on SATA (in an MBR partition), on NVMe, and on a USB stick (without a
+  partition table): files written by mtools show up in `disk/`, files written, copied and
+  deleted in flint show up in mtools, survive a reboot, `cp` of a 300 KB file is byte for
+  byte identical, and `fsck.vfat` finds no errors
+- HTTPS pages from Wikipedia (the Cat article with about 50 images), Hacker News, NPR text, GitHub
+  and example.com, scrolling with keys and the wheel while images load, and an SVG (Tux from
+  Wikimedia)
 - the Wikipedia search box on the start page (GET), DuckDuckGo search (POST, gzip), and a
   POST to httpbin.org/post echoing the form back
 - certificate checks rejecting expired.badssl.com, wrong.host.badssl.com and
   untrusted-root.badssl.com
-- following links by clicking, scrolling with keys and the wheel, and closing the browser
-  window
+- several processes running together, and a faulting process being killed while the desktop
+  keeps running
 
 Not tested: any real computer, the Realtek driver and the Intel I217/I218/I219 IDs (QEMU
-emulates neither), USB hubs, and machines with more than one xHCI controller.
+emulates neither), USB 2 high-speed hubs with full-speed devices behind them (QEMU's hub is
+full speed), and machines with more than one xHCI controller.
 
 ## Limits
 
 - flint has not been tested on real hardware yet. The drivers follow the specifications and
   work in QEMU, but real machines differ.
-- USB devices behind a hub are listed by `lsdev` as unsupported. Plug the keyboard and mouse
-  straight into the computer. USB storage, audio and Wi-Fi have no drivers.
-- Disks are not used. flint runs from memory and files are lost on reboot.
-- The browser does not run JavaScript. CSS is used only to hide what a page hides: colors,
-  fonts, layout and positioning are not applied, and only plain tag, class, id and
-  descendant selectors are understood. Pages that build themselves with JavaScript show
-  little. SVG and WebP images are not shown.
-- Images load one after another after the text appears, so the window does not respond to
-  input during each image download.
+- The browser does not run JavaScript. Running the scripts of real sites needs a JavaScript
+  engine plus a full document model, events and layout that scripts can change, which is the
+  size of a browser engine like WebKit. Pages that build themselves with JavaScript show
+  little. CSS is used only to hide what a page hides: colors, fonts and positioning are not
+  applied. WebP images are not shown, but flint does not ask for them, so most sites send
+  PNG or JPEG instead.
+- Devices plugged into a hub after boot are not noticed until the hub itself is replugged.
+  USB sticks must be plugged in before boot. USB audio and Wi-Fi have no drivers.
+- Only the first FAT32 volume labeled FLINT is used, only its top folder, and at most 24 MB of
+  it is loaded at boot (8 MB per file).
 - TLS is version 1.2 through BearSSL. Sites that only accept TLS 1.3 will not load.
-- Characters outside Latin-1 show as `?` because the font only has those glyphs.
+- The fonts cover Latin, Greek and Cyrillic. Other scripts and emoji show as a replacement
+  mark.
 - The clock reads the CMOS RTC as UTC. A machine whose RTC is set to local time will see
   certificate dates shifted by that offset.
 - Without RDRAND, TLS randomness comes from interrupt timing only, which is weaker. Start
   QEMU with `-cpu max` to give flint RDRAND.
-- Network cards and USB controllers are polled from the timer interrupt instead of using
-  their own interrupts.
-- One CPU core only. Userspace is built without SSE because the kernel does not save FPU
-  state.
+- Network cards, USB controllers and disks are polled instead of using their own interrupts.
+- One CPU core only.
 - In headless QEMU runs the very first PS/2 mouse packet after boot is dropped. Later
   movement is exact.
 

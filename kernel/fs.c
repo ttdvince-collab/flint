@@ -49,6 +49,7 @@ struct file_node *fs_create(const char *name)
     if (!node)
         return 0;
     str_copy(node->name, name, sizeof(node->name));
+    node->dirty = true;
     struct file_node **link = &files;
     while (*link && strcmp((*link)->name, name) < 0)
         link = &(*link)->next;
@@ -123,10 +124,12 @@ size_t fs_write(struct file_node *node, size_t offset, const void *buffer, size_
     memcpy(node->data + offset, buffer, length);
     if (offset + length > node->size)
         node->size = offset + length;
+    node->dirty = true;
     return length;
 }
 
 void fs_truncate(struct file_node *node)
 {
     node->size = 0;
+    node->dirty = true;
 }

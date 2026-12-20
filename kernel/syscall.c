@@ -93,7 +93,13 @@ static int64_t sys_close(int fd)
     struct open_file *file = file_for(fd);
     if (!file)
         return -1;
+    struct file_node *node = file->node;
     file->node = 0;
+    if (node->dirty && fat_owns(node->name) && !proc_file_in_use(node)) {
+        if (!fat_save(fat_name(node->name), node->data, node->size))
+            kprintf("disk: could not save %s\n", node->name);
+        node->dirty = false;
+    }
     return 0;
 }
 
@@ -114,6 +120,8 @@ static int64_t sys_unlink(uint64_t path_address)
     struct file_node *node = fs_find(path);
     if (!node || proc_file_in_use(node))
         return -1;
+    if (fat_owns(path))
+        fat_delete(fat_name(path));
     return fs_unlink(path) ? 0 : -1;
 }
 
