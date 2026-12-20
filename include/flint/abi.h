@@ -150,4 +150,5 @@ struct flint_sysinfo {
     uint64_t uptime_ms;
     uint32_t process_count;
     uint32_t file_count;
+    uint32_t disk_mounted;
 };

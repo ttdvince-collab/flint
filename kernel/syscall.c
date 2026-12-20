@@ -227,6 +227,7 @@ static int64_t sys_sysinfo(uint64_t address)
         .uptime_ms = uptime_ms(),
         .process_count = (uint32_t)proc_count(),
         .file_count = (uint32_t)fs_count(),
+        .disk_mounted = fat_owns("disk/"),
     };
     return 0;
 }

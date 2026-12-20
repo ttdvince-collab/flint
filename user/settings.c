@@ -1,0 +1,369 @@
+#include "desktop.h"
+
+#define SIDEBAR 170
+#define PAD 24
+#define PHOTO_SIZE 44
+#define PHOTO_CHOICES 8
+#define THUMB_WIDTH 176
+#define THUMB_HEIGHT 99
+#define FIELD_WIDTH 220
+
+enum page { PAGE_ACCOUNT, PAGE_USERS, PAGE_WALLPAPER, PAGE_COUNT };
+enum field_id { FIELD_NAME, FIELD_CURRENT, FIELD_NEW, FIELD_ADD_NAME, FIELD_ADD_PASSWORD, FIELD_COUNT };
+
+static const char *const page_names[PAGE_COUNT] = { "Account", "Users", "Wallpaper" };
+
+static enum page page;
+static struct ui_field fields[FIELD_COUNT];
+static int focus = -1;
+static char message[96];
+static bool message_good;
+static char photo_paths[PHOTO_CHOICES][FLINT_NAME_MAX];
+static int photo_count;
+static struct wallpaper_choice wallpapers[WALLPAPER_CHOICES];
+static uint32_t *thumbnails[WALLPAPER_CHOICES];
+static int wallpaper_count;
+
+static void say(bool good, const char *text)
+{
+    message_good = good;
+    str_copy(message, text, sizeof(message));
+}
+
+static void load_photo_choices(void)
+{
+    photo_count = 1;
+    photo_paths[0][0] = 0;
+    char name[FLINT_NAME_MAX];
+    for (int i = 0; photo_count < PHOTO_CHOICES && readdir(i, name, sizeof(name)) >= 0; i++)
+        if (image_file(name))
+            str_copy(photo_paths[photo_count++], name, FLINT_NAME_MAX);
+}
+
+static void load_wallpapers(void)
+{
+    for (int i = 0; i < wallpaper_count; i++)
+        free(thumbnails[i]);
+    wallpaper_count = wallpaper_choices(wallpapers, WALLPAPER_CHOICES);
+    for (int i = 0; i < wallpaper_count; i++) {
+        thumbnails[i] = malloc(THUMB_WIDTH * THUMB_HEIGHT * 4);
+        if (thumbnails[i])
+            wallpaper_thumbnail(wallpapers[i].path, thumbnails[i], THUMB_WIDTH, THUMB_HEIGHT);
+    }
+}
+
+static void show_page(enum page next)
+{
+    page = next;
+    focus = -1;
+    message[0] = 0;
+    memset(fields, 0, sizeof(fields));
+    fields[FIELD_CURRENT].secret = true;
+    fields[FIELD_NEW].secret = true;
+    fields[FIELD_ADD_PASSWORD].secret = true;
+    if (page == PAGE_ACCOUNT) {
+        str_copy(fields[FIELD_NAME].text, session_user()->name, UI_FIELD_MAX);
+        load_photo_choices();
+    } else if (page == PAGE_WALLPAPER) {
+        load_wallpapers();
+    }
+}
+
+void settings_open(void)
+{
+    show_page(page);
+}
+
+static int content_x(void)
+{
+    return SIDEBAR + PAD;
+}
+
+static void draw_sidebar(int x, int y, int h)
+{
+    gfx_fill(&screen, x, y, SIDEBAR, h, 0xf2f2f5);
+    gfx_fill(&screen, x + SIDEBAR - 1, y, 1, h, 0xdedee3);
+    for (int i = 0; i < PAGE_COUNT; i++) {
+        int row = y + 16 + i * 34;
+        if (i == (int)page)
+            ui_round_rect(&screen, x + 10, row, SIDEBAR - 20, 28, 7, 0x2f7cf6);
+        ui_text(&screen, x + 22, row + 5, page_names[i], &face_ui, i == (int)page ? 0xffffff : 0x1d1d1f);
+    }
+}
+
+static void label(int x, int y, const char *text)
+{
+    ui_text(&screen, x, y, text, &face_ui_bold, 0x1d1d1f);
+}
+
+static int photo_x(int index)
+{
+    return content_x() + index * (PHOTO_SIZE + 12);
+}
+
+static void draw_account(int x, int y)
+{
+    struct account *user = session_user();
+    draw_avatar(&screen, x + content_x(), y + PAD, 72, user);
+    ui_text(&screen, x + content_x() + 90, y + PAD + 14, user->name, &face_h2, 0x1d1d1f);
+    ui_text(&screen, x + content_x() + 90, y + PAD + 44,
+            accounts_persistent() ? "Saved on the FLINT disk" : "Kept until shutdown, no FLINT disk", &face_small,
+            0x86868b);
+    label(x + content_x(), y + 120, "Photo");
+    for (int i = 0; i < photo_count; i++) {
+        struct account choice = *user;
+        str_copy(choice.photo, photo_paths[i], sizeof(choice.photo));
+        bool selected = !strcmp(user->photo, photo_paths[i]);
+        if (selected)
+            ui_circle(&screen, x + photo_x(i) - 3, y + 145, PHOTO_SIZE + 6, 0x2f7cf6);
+        draw_avatar(&screen, x + photo_x(i), y + 148, PHOTO_SIZE, &choice);
+    }
+    label(x + content_x(), y + 210, "Name");
+    ui_field_draw(&screen, x + content_x(), y + 234, FIELD_WIDTH, &fields[FIELD_NAME], "Name", focus == FIELD_NAME);
+    ui_button(&screen, x + content_x() + FIELD_WIDTH + 12, y + 234, 90, "Rename", false);
+    label(x + content_x(), y + 284, "Password");
+    ui_field_draw(&screen, x + content_x(), y + 308, FIELD_WIDTH, &fields[FIELD_CURRENT], "Current password",
+                  focus == FIELD_CURRENT);
+    ui_field_draw(&screen, x + content_x(), y + 348, FIELD_WIDTH, &fields[FIELD_NEW], "New password",
+                  focus == FIELD_NEW);
+    ui_button(&screen, x + content_x() + FIELD_WIDTH + 12, y + 348, 90, "Change", false);
+}
+
+static int user_row(int index)
+{
+    return 56 + index * 44;
+}
+
+static void draw_users(int x, int y, int w)
+{
+    int count;
+    struct account *list = session_accounts(&count);
+    label(x + content_x(), y + PAD, "Accounts on this computer");
+    for (int i = 0; i < count; i++) {
+        int row = y + user_row(i);
+        draw_avatar(&screen, x + content_x(), row, 32, &list[i]);
+        ui_text(&screen, x + content_x() + 44, row + 7, list[i].name, &face_ui, 0x1d1d1f);
+        if (&list[i] == session_user())
+            ui_text(&screen, x + w - PAD - 60, row + 7, "You", &face_small, 0x86868b);
+        else
+            ui_button(&screen, x + w - PAD - 90, row + 1, 90, "Remove", false);
+    }
+    int add_top = y + user_row(count) + 16;
+    label(x + content_x(), add_top, "Add an account");
+    ui_field_draw(&screen, x + content_x(), add_top + 24, FIELD_WIDTH, &fields[FIELD_ADD_NAME], "Name",
+                  focus == FIELD_ADD_NAME);
+    ui_field_draw(&screen, x + content_x(), add_top + 64, FIELD_WIDTH, &fields[FIELD_ADD_PASSWORD], "Password",
+                  focus == FIELD_ADD_PASSWORD);
+    ui_button(&screen, x + content_x() + FIELD_WIDTH + 12, add_top + 64, 90, "Add", true);
+}
+
+static void thumb_position(int index, int *tx, int *ty)
+{
+    *tx = content_x() + (index % 2) * (THUMB_WIDTH + 20);
+    *ty = 56 + (index / 2) * (THUMB_HEIGHT + 40);
+}
+
+static void draw_thumbnail(int x, int y, const uint32_t *pixels)
+{
+    for (int row = 0; row < THUMB_HEIGHT; row++) {
+        int py = y + row;
+        if (py < 0 || py >= screen.height)
+            continue;
+        for (int column = 0; column < THUMB_WIDTH; column++) {
+            int px = x + column;
+            int coverage = px >= 0 && px < screen.width ? ui_coverage(px, py, x, y, THUMB_WIDTH, THUMB_HEIGHT, 8) : 0;
+            if (coverage) {
+                uint32_t *pixel = screen.pixels + (size_t)py * screen.width + px;
+                *pixel = ui_mix(*pixel, pixels[row * THUMB_WIDTH + column], coverage * 16);
+            }
+        }
+    }
+}
+
+static void draw_wallpapers(int x, int y)
+{
+    label(x + content_x(), y + PAD, "Choose a wallpaper");
+    for (int i = 0; i < wallpaper_count; i++) {
+        int tx, ty;
+        thumb_position(i, &tx, &ty);
+        if (!strcmp(wallpapers[i].path, wallpaper_current()))
+            ui_round_rect(&screen, x + tx - 4, y + ty - 4, THUMB_WIDTH + 8, THUMB_HEIGHT + 8, 11, 0x2f7cf6);
+        if (thumbnails[i])
+            draw_thumbnail(x + tx, y + ty, thumbnails[i]);
+        ui_text_center(&screen, x + tx, y + ty + THUMB_HEIGHT + 8, THUMB_WIDTH, wallpapers[i].name, &face_small,
+                       0x3a3a3c);
+    }
+    ui_text(&screen, x + content_x(), y + 56 + ((wallpaper_count + 1) / 2) * (THUMB_HEIGHT + 40),
+            "Pictures (.jpg, .png) in your files show up here too.", &face_small, 0x86868b);
+}
+
+void settings_draw(int x, int y, int w, int h)
+{
+    gfx_fill(&screen, x, y, w, h, 0xffffff);
+    draw_sidebar(x, y, h);
+    if (!session_user())
+        return;
+    if (page == PAGE_ACCOUNT)
+        draw_account(x, y);
+    else if (page == PAGE_USERS)
+        draw_users(x, y, w);
+    else
+        draw_wallpapers(x, y);
+    if (message[0])
+        ui_text(&screen, x + content_x(), y + h - 32, message, &face_ui_bold, message_good ? 0x16a34a : 0xdc2626);
+}
+
+static bool hit(int px, int py, int x, int y, int w, int h)
+{
+    return px >= x && px < x + w && py >= y && py < y + h;
+}
+
+static void rename_user(void)
+{
+    struct account *user = session_user();
+    char *name = fields[FIELD_NAME].text;
+    int count;
+    struct account *list = session_accounts(&count);
+    if (!name[0]) {
+        say(false, "Type a name");
+        return;
+    }
+    for (int i = 0; i < count; i++) {
+        if (&list[i] != user && !strcmp(list[i].name, name)) {
+            say(false, "That name is already used");
+            return;
+        }
+    }
+    for (char *c = name; *c; c++)
+        if (*c == '\t')
+            *c = ' ';
+    str_copy(user->name, name, sizeof(user->name));
+    say(session_save(), "Name saved");
+}
+
+static void change_password(void)
+{
+    struct account *user = session_user();
+    if (!account_check(user, fields[FIELD_CURRENT].text)) {
+        say(false, "The current password is wrong");
+        return;
+    }
+    if (!fields[FIELD_NEW].text[0]) {
+        say(false, "Type a new password");
+        return;
+    }
+    account_set_password(user, fields[FIELD_NEW].text);
+    memset(fields[FIELD_CURRENT].text, 0, UI_FIELD_MAX);
+    memset(fields[FIELD_NEW].text, 0, UI_FIELD_MAX);
+    say(session_save(), "Password changed");
+}
+
+static void add_user(void)
+{
+    char error[96];
+    if (session_add(fields[FIELD_ADD_NAME].text, fields[FIELD_ADD_PASSWORD].text, error, sizeof(error)) &&
+        !error[0]) {
+        memset(fields[FIELD_ADD_NAME].text, 0, UI_FIELD_MAX);
+        memset(fields[FIELD_ADD_PASSWORD].text, 0, UI_FIELD_MAX);
+        say(true, "Account added");
+    } else {
+        say(false, error);
+    }
+}
+
+static void click_account(int x, int y)
+{
+    for (int i = 0; i < photo_count; i++) {
+        if (hit(x, y, photo_x(i), 148, PHOTO_SIZE, PHOTO_SIZE)) {
+            str_copy(session_user()->photo, photo_paths[i], FLINT_NAME_MAX);
+            say(session_save(), "Photo saved");
+        }
+    }
+    if (hit(x, y, content_x(), 234, FIELD_WIDTH, UI_FIELD_HEIGHT))
+        focus = FIELD_NAME;
+    else if (hit(x, y, content_x(), 308, FIELD_WIDTH, UI_FIELD_HEIGHT))
+        focus = FIELD_CURRENT;
+    else if (hit(x, y, content_x(), 348, FIELD_WIDTH, UI_FIELD_HEIGHT))
+        focus = FIELD_NEW;
+    else if (hit(x, y, content_x() + FIELD_WIDTH + 12, 234, 90, UI_FIELD_HEIGHT))
+        rename_user();
+    else if (hit(x, y, content_x() + FIELD_WIDTH + 12, 348, 90, UI_FIELD_HEIGHT))
+        change_password();
+}
+
+static void click_users(int x, int y, int w)
+{
+    int count;
+    struct account *list = session_accounts(&count);
+    for (int i = 0; i < count; i++) {
+        if (&list[i] != session_user() && hit(x, y, w - PAD - 90, user_row(i) + 1, 90, UI_FIELD_HEIGHT)) {
+            session_remove(i);
+            say(true, "Account removed");
+            return;
+        }
+    }
+    int add_top = user_row(count) + 16;
+    if (hit(x, y, content_x(), add_top + 24, FIELD_WIDTH, UI_FIELD_HEIGHT))
+        focus = FIELD_ADD_NAME;
+    else if (hit(x, y, content_x(), add_top + 64, FIELD_WIDTH, UI_FIELD_HEIGHT))
+        focus = FIELD_ADD_PASSWORD;
+    else if (hit(x, y, content_x() + FIELD_WIDTH + 12, add_top + 64, 90, UI_FIELD_HEIGHT))
+        add_user();
+}
+
+static void click_wallpapers(int x, int y)
+{
+    for (int i = 0; i < wallpaper_count; i++) {
+        int tx, ty;
+        thumb_position(i, &tx, &ty);
+        if (hit(x, y, tx, ty, THUMB_WIDTH, THUMB_HEIGHT)) {
+            wallpaper_apply(wallpapers[i].path);
+            setting_save("wallpaper", wallpapers[i].path);
+            say(true, "Wallpaper changed");
+        }
+    }
+}
+
+void settings_click(int x, int y)
+{
+    for (int i = 0; i < PAGE_COUNT; i++) {
+        if (hit(x, y, 10, 16 + i * 34, SIDEBAR - 20, 28)) {
+            show_page((enum page)i);
+            return;
+        }
+    }
+    focus = -1;
+    if (page == PAGE_ACCOUNT)
+        click_account(x, y);
+    else if (page == PAGE_USERS)
+        click_users(x, y, SETTINGS_WIDTH);
+    else
+        click_wallpapers(x, y);
+}
+
+bool settings_key(int key)
+{
+    if (focus < 0)
+        return false;
+    if (key == '\n') {
+        if (focus == FIELD_NAME)
+            rename_user();
+        else if (focus == FIELD_CURRENT)
+            focus = FIELD_NEW;
+        else if (focus == FIELD_NEW)
+            change_password();
+        else if (focus == FIELD_ADD_NAME)
+            focus = FIELD_ADD_PASSWORD;
+        else
+            add_user();
+    } else if (key == '\t') {
+        int first = page == PAGE_ACCOUNT ? FIELD_NAME : FIELD_ADD_NAME;
+        int last = page == PAGE_ACCOUNT ? FIELD_NEW : FIELD_ADD_PASSWORD;
+        focus = focus >= last ? first : focus + 1;
+    } else if (key == 27) {
+        focus = -1;
+    } else {
+        ui_field_key(&fields[focus], key);
+    }
+    return true;
+}

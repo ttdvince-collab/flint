@@ -198,6 +198,33 @@ def app_about(size, logo_path):
     return image
 
 
+def company_mark(path, size):
+    image = Image.open(path).convert("RGBA")
+    image = image.crop(image.getbbox()).convert("RGBa")
+    scale = size / max(image.size)
+    image = image.resize((max(1, round(image.width * scale)), max(1, round(image.height * scale))), Image.LANCZOS)
+    return image.convert("RGBA")
+
+
+def app_settings(size):
+    image = gradient_square(size, (209, 213, 219), (107, 114, 128))
+    d = ImageDraw.Draw(image)
+    s = size * SCALE
+    c = s / 2
+    outer = s * 0.33
+    tooth = s * 0.09
+    for i in range(8):
+        angle = math.radians(i * 45)
+        x = c + math.cos(angle) * outer
+        y = c + math.sin(angle) * outer
+        d.ellipse([x - tooth, y - tooth, x + tooth, y + tooth], fill=(243, 244, 246, 255))
+    r = s * 0.3
+    d.ellipse([c - r, c - r, c + r, c + r], fill=(243, 244, 246, 255))
+    r = s * 0.12
+    d.ellipse([c - r, c - r, c + r, c + r], fill=(107, 114, 128, 255))
+    return image
+
+
 def file_icon(size):
     image = canvas(size)
     d = ImageDraw.Draw(image)
@@ -249,7 +276,7 @@ def emit_icon(out, name, image):
 
 
 def main():
-    logo_path, output_path = sys.argv[1:3]
+    logo_path, company_path, output_path = sys.argv[1:4]
     out = ['#include "ui.h"', ""]
     for name, path, size in FACES:
         emit_face(out, name, path, size)
@@ -269,6 +296,10 @@ def main():
     emit_icon(out, "icon_program", finish(program_icon(20), 20))
     emit_icon(out, "icon_menu_logo", finish(app_about(18, logo_path), 18))
     emit_icon(out, "cursor_arrow", cursor_image())
+    emit_icon(out, "vinbid_small", company_mark(company_path, 22))
+    emit_icon(out, "vinbid_large", company_mark(company_path, 40))
+    emit_icon(out, "app_settings", with_shadow(app_settings(dock), dock, 6))
+    emit_icon(out, "icon_settings_small", finish(app_settings(18), 18))
     with open(output_path, "w") as handle:
         handle.write("\n".join(out) + "\n")
 

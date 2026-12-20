@@ -89,6 +89,29 @@ void gfx_image(struct surface *s, int x, int y, const struct flint_image *image)
     }
 }
 
+void gfx_color_image(struct surface *s, int x, int y, const struct flint_color_image *image)
+{
+    for (int row = 0; row < image->height; row++) {
+        int py = y + row;
+        if (py < 0 || py >= s->height)
+            continue;
+        for (int column = 0; column < image->width; column++) {
+            int px = x + column;
+            const unsigned char *pixel = image->rgba + (row * image->width + column) * 4;
+            if (px < 0 || px >= s->width || !pixel[3])
+                continue;
+            uint32_t *target = s->pixels + py * s->pitch + px;
+            uint32_t result = 0;
+            for (int shift = 16, i = 0; i < 3; shift -= 8, i++) {
+                int below = (*target >> shift) & 0xff;
+                int channel = (below * (255 - pixel[3]) + pixel[i] * pixel[3]) / 255;
+                result |= (uint32_t)channel << shift;
+            }
+            *target = result;
+        }
+    }
+}
+
 static int mix(int a, int b, int step, int steps)
 {
     return a + (b - a) * step / steps;

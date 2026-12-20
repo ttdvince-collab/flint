@@ -34,4 +34,5 @@ void gfx_frame(struct surface *s, int x, int y, int w, int h, uint32_t color);
 void gfx_char(struct surface *s, int x, int y, char c, uint32_t color, int scale);
 void gfx_text(struct surface *s, int x, int y, const char *text, uint32_t color, int scale);
 void gfx_image(struct surface *s, int x, int y, const struct flint_image *image);
+void gfx_color_image(struct surface *s, int x, int y, const struct flint_color_image *image);
 void gfx_gradient(struct surface *s, int x, int y, int w, int h, uint32_t top, uint32_t bottom);

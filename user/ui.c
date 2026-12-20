@@ -210,6 +210,11 @@ static int rect_coverage(int px, int py, int x, int y, int w, int h, int radius)
     return corner_coverage(px, py, x, y, w, h, radius);
 }
 
+int ui_coverage(int px, int py, int x, int y, int w, int h, int radius)
+{
+    return rect_coverage(px, py, x, y, w, h, radius);
+}
+
 static int limit_radius(int radius, int w, int h)
 {
     radius = radius * 2 > w ? w / 2 : radius;
@@ -270,7 +275,12 @@ void ui_circle(struct surface *s, int x, int y, int diameter, uint32_t color)
     round_shape(s, x, y, diameter, diameter, diameter / 2, color, 255);
 }
 
-static int isqrt(int value)
+#define SQRT_TABLE 65536
+
+static uint8_t sqrt_table[SQRT_TABLE];
+static bool sqrt_ready;
+
+static int slow_isqrt(int value)
 {
     int result = 0;
     for (int bit = 1 << 14; bit; bit >>= 1) {
@@ -279,6 +289,18 @@ static int isqrt(int value)
             result = trial;
     }
     return result;
+}
+
+static int isqrt(int value)
+{
+    if (value >= SQRT_TABLE)
+        return slow_isqrt(value);
+    if (!sqrt_ready) {
+        for (int i = 0; i < SQRT_TABLE; i++)
+            sqrt_table[i] = (uint8_t)slow_isqrt(i);
+        sqrt_ready = true;
+    }
+    return sqrt_table[value];
 }
 
 static int edge_distance(int p, int start, int length, int radius)
@@ -335,4 +357,62 @@ void ui_icon(struct surface *s, int x, int y, const struct icon *icon, uint32_t 
             }
         }
     }
+}
+
+void ui_field_draw(struct surface *s, int x, int y, int w, const struct ui_field *field, const char *placeholder,
+                   bool focused)
+{
+    if (focused)
+        ui_round_tint(s, x - 3, y - 3, w + 6, UI_FIELD_HEIGHT + 6, 10, 0x60a5fa, 110);
+    ui_round_rect(s, x, y, w, UI_FIELD_HEIGHT, 8, 0xffffff);
+    ui_round_frame(s, x, y, w, UI_FIELD_HEIGHT, 8, focused ? 0x3b82f6 : 0xc8c8cc);
+    char shown[UI_FIELD_MAX];
+    str_copy(shown, field->text, sizeof(shown));
+    if (field->secret) {
+        size_t length = strlen(shown);
+        for (size_t i = 0; i < length; i++)
+            shown[i] = '*';
+    }
+    if (x < 0 || y < 0 || x + w > s->width || y + UI_FIELD_HEIGHT > s->height)
+        return;
+    struct surface inside = ui_clip(s, x + 2, y, w - 4, UI_FIELD_HEIGHT);
+    if (!shown[0] && !focused) {
+        ui_text(&inside, 8, 6, placeholder, &face_ui, 0xa1a1a6);
+        return;
+    }
+    int width = ui_text_width(&face_ui, shown);
+    int text_x = width + 16 > inside.width ? inside.width - 12 - width : 8;
+    int end = ui_text(&inside, text_x, 6, shown, &face_ui, 0x1d1d1f);
+    if (focused)
+        gfx_fill(&inside, end + 1, 6, 2, 18, 0x3b82f6);
+}
+
+bool ui_field_key(struct ui_field *field, int key)
+{
+    size_t length = strlen(field->text);
+    if (key == '\b') {
+        while (length && ((unsigned char)field->text[length - 1] & 0xc0) == 0x80)
+            length--;
+        if (length)
+            length--;
+        field->text[length] = 0;
+        return true;
+    }
+    if (key < ' ' || key >= 127 || length + 1 >= UI_FIELD_MAX)
+        return false;
+    field->text[length] = (char)key;
+    field->text[length + 1] = 0;
+    return true;
+}
+
+void ui_button(struct surface *s, int x, int y, int w, const char *label, bool primary)
+{
+    if (primary) {
+        ui_round_rect(s, x, y, w, UI_FIELD_HEIGHT, 8, 0x2f7cf6);
+        ui_text_center(s, x, y + 6, w, label, &face_ui_bold, 0xffffff);
+        return;
+    }
+    ui_round_rect(s, x, y, w, UI_FIELD_HEIGHT, 8, 0xffffff);
+    ui_round_frame(s, x, y, w, UI_FIELD_HEIGHT, 8, 0xc0c0c4);
+    ui_text_center(s, x, y + 6, w, label, &face_ui, 0x1d1d1f);
 }

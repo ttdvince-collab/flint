@@ -32,6 +32,12 @@ static int draw_splash(void)
     gfx_image(screen, (screen->width - logo->width) / 2, logo_y, logo);
     int title_y = logo_y + logo->height + 12;
     gfx_text(screen, (screen->width - 5 * FONT_WIDTH * 3) / 2, title_y, "flint", 0x111111, 3);
+    const struct flint_color_image *mark = &vinbid_mark;
+    int mark_width = mark->width + 10 + 9 * FONT_WIDTH;
+    int mark_x = (screen->width - mark_width) / 2;
+    int mark_y = screen->height - mark->height - 24;
+    gfx_color_image(screen, mark_x, mark_y, mark);
+    gfx_text(screen, mark_x + mark->width + 10, mark_y + (mark->height - FONT_HEIGHT) / 2, "by vinbid", 0x0b5296, 1);
     return title_y + FONT_HEIGHT * 3 + 20;
 }
 

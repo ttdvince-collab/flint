@@ -29,9 +29,10 @@ BEARSSL_CFLAGS := -target x86_64-unknown-none-elf -std=gnu17 -O2 -w -ffreestandi
 COMMON_SOURCES := $(wildcard common/*.c)
 KERNEL_SOURCES := $(wildcard kernel/*.c)
 USER_LIB_SOURCES := user/lib.c user/libc.c user/math.c user/terminal.c user/shell.c user/ui.c
-WEB_SOURCES := user/url.c user/http.c user/html.c user/css.c user/image.c
+WEB_SOURCES := user/url.c user/http.c user/html.c user/css.c user/image.c user/accounts.c user/session.c \
+	user/settings.c user/wallpaper.c
 PROGRAMS := desktop fetch hello crash web browser
-WEB_PROGRAMS := web browser
+WEB_PROGRAMS := web browser desktop
 
 ASSETS_C := $(BUILD)/assets.c
 UI_ASSETS_C := $(BUILD)/ui_assets.c
@@ -53,13 +54,13 @@ limine/limine.h:
 	git clone --depth=1 --branch=$(LIMINE_BRANCH) https://github.com/limine-bootloader/limine.git limine
 	$(MAKE) -C limine
 
-$(ASSETS_C): tools/mkassets.py assets/logo.png
+$(ASSETS_C): tools/mkassets.py assets/logo.png assets/vinbid.png
 	mkdir -p $(dir $@)
-	$(PYTHON) tools/mkassets.py $(FONT) assets/logo.png $@
+	$(PYTHON) tools/mkassets.py $(FONT) assets/logo.png assets/vinbid.png $@
 
-$(UI_ASSETS_C): tools/mkui.py assets/logo.png
+$(UI_ASSETS_C): tools/mkui.py assets/logo.png assets/vinbid.png
 	mkdir -p $(dir $@)
-	$(PYTHON) tools/mkui.py assets/logo.png $@
+	$(PYTHON) tools/mkui.py assets/logo.png assets/vinbid.png $@
 
 bearssl/inc/bearssl.h:
 	rm -rf bearssl
@@ -145,8 +146,10 @@ $(addprefix $(BUILD)/rootfs/bin/,$(WEB_PROGRAMS)): $(BUILD)/rootfs/bin/%: $(BUIL
 	$(LD) -nostdlib -static -z max-page-size=0x1000 -T user/linker.ld $< $(BUILD)/libweb.a $(BUILD)/libbearssl.a \
 		$(BUILD)/libflint.a -o $@
 
-$(BUILD)/initrd.tar: $(PROGRAM_BINARIES) $(ROOTFS_FILES)
+$(BUILD)/initrd.tar: $(PROGRAM_BINARIES) $(ROOTFS_FILES) assets/wallpaper-stars.jpg
 	cp $(ROOTFS_FILES) $(BUILD)/rootfs/
+	mkdir -p $(BUILD)/rootfs/wallpapers
+	cp assets/wallpaper-stars.jpg $(BUILD)/rootfs/wallpapers/stars.jpg
 	tar --format=ustar -cf $@ -C $(BUILD)/rootfs .
 
 $(ISO): $(BUILD)/flint.elf $(BUILD)/initrd.tar limine.conf limine/limine.h

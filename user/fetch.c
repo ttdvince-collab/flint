@@ -2,7 +2,7 @@
 
 #define ACCENT "\x1b[93m"
 #define RESET "\x1b[0m"
-#define INFO_LINES 13
+#define INFO_LINES 15
 
 static void uptime_text(char *text, size_t size, uint64_t ms)
 {
@@ -45,7 +45,9 @@ int main(void)
     net_info(&net);
     format_ip(ip, sizeof(ip), net.ip);
     format(lines[11], 96, ACCENT "network" RESET "    %s", !net.present ? "none" : net.configured ? ip : "dhcp pending");
-    colors_line(lines[12], 96, 100);
+    format(lines[12], 96, ACCENT "company" RESET "    vinbid");
+    format(lines[13], 96, ACCENT "license" RESET "    MIT, (c) 2026 vinbid");
+    colors_line(lines[14], 96, 100);
     int logo_rows = 0;
     while (flint_logo_ascii[logo_rows])
         logo_rows++;

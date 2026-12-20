@@ -91,13 +91,21 @@ def ascii_art(luminance, alpha):
     return lines
 
 
+def color_image(path, size):
+    image = Image.open(path).convert("RGBA")
+    image = image.crop(image.getbbox()).convert("RGBa")
+    scale = size / max(image.size)
+    image = image.resize((max(1, round(image.width * scale)), max(1, round(image.height * scale))), Image.LANCZOS)
+    return image.convert("RGBA")
+
+
 def c_bytes(values):
     values = list(values)
     return ",\n".join(", ".join(str(v) for v in values[i:i + 24]) for i in range(0, len(values), 24))
 
 
 def main():
-    font_path, logo_path, output_path = sys.argv[1:4]
+    font_path, logo_path, company_path, output_path = sys.argv[1:5]
     glyphs = load_psf(font_path)
     luminance, alpha = logo_layers(logo_path)
     out = ['#include <flint/assets.h>', ""]
@@ -112,6 +120,9 @@ def main():
             pixels.extend((a, l))
         out.append(f"static const unsigned char {name}_pixels[] = {{\n{c_bytes(pixels)}\n}};")
         out.append(f"const struct flint_image {name} = {{ {size}, {size}, {name}_pixels }};")
+    mark = color_image(company_path, 36)
+    out.append(f"static const unsigned char vinbid_mark_pixels[] = {{\n{c_bytes(mark.tobytes())}\n}};")
+    out.append(f"const struct flint_color_image vinbid_mark = {{ {mark.width}, {mark.height}, vinbid_mark_pixels }};")
     lines = ascii_art(luminance, alpha)
     out.append("const char *const flint_logo_ascii[] = {")
     out.append(",\n".join('"' + line.replace("\\", "\\\\").replace('"', '\\"') + '"' for line in lines) + ",\n0")

@@ -31,7 +31,16 @@ struct icon {
 extern const struct typeface face_ui, face_ui_bold, face_small, face_title, face_h1, face_h2, face_h3, face_large,
     face_mono, face_mono_bold;
 extern const struct icon icon_back, icon_forward, icon_reload, icon_home, icon_lock, icon_plus, app_browser,
-    app_terminal, app_files, app_about, app_about_large, icon_file, icon_program, icon_menu_logo, cursor_arrow;
+    app_terminal, app_files, app_about, app_about_large, icon_file, icon_program, icon_menu_logo, cursor_arrow,
+    vinbid_small, vinbid_large, app_settings, icon_settings_small;
+
+#define UI_FIELD_MAX 64
+#define UI_FIELD_HEIGHT 30
+
+struct ui_field {
+    char text[UI_FIELD_MAX];
+    bool secret;
+};
 
 uint32_t ui_decode(const char **cursor);
 int ui_encode(uint32_t code, char *out);
@@ -56,3 +65,8 @@ void ui_round_tint(struct surface *s, int x, int y, int w, int h, int radius, ui
 void ui_circle(struct surface *s, int x, int y, int diameter, uint32_t color);
 void ui_shadow(struct surface *s, int x, int y, int w, int h, int radius, int size, int strength, int offset);
 void ui_icon(struct surface *s, int x, int y, const struct icon *icon, uint32_t tint);
+int ui_coverage(int px, int py, int x, int y, int w, int h, int radius);
+void ui_field_draw(struct surface *s, int x, int y, int w, const struct ui_field *field, const char *placeholder,
+                   bool focused);
+bool ui_field_key(struct ui_field *field, int key);
+void ui_button(struct surface *s, int x, int y, int w, const char *label, bool primary);
