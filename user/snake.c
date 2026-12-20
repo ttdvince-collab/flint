@@ -22,6 +22,7 @@ static struct point food;
 static int score;
 static int best;
 static bool over;
+static bool waiting = true;
 static uint32_t seed;
 
 static uint32_t next_random(void)
@@ -55,12 +56,13 @@ static void restart(void)
     dy = next_dy = 0;
     score = 0;
     over = false;
+    waiting = true;
     place_food();
 }
 
 static void step(void)
 {
-    if (over)
+    if (over || waiting)
         return;
     dx = next_dx;
     dy = next_dy;
@@ -93,6 +95,7 @@ static void steer(int key)
     if ((x || y) && !(x == -dx && y == -dy)) {
         next_dx = x;
         next_dy = y;
+        waiting = false;
     }
 }
 
@@ -109,6 +112,8 @@ static void draw(void)
     for (int i = length - 1; i >= 0; i--)
         ui_round_rect(&canvas, body[i].x * CELL + 1, BAR + body[i].y * CELL + 1, CELL - 2, CELL - 2, 6,
                       i ? 0x2563eb : 0x1d4ed8);
+    if (waiting && !over)
+        ui_text_center(&canvas, 0, BAR + 220, WIDTH, "Press an arrow key to start", &face_ui_bold, 0x14532d);
     if (over) {
         ui_round_tint(&canvas, WIDTH / 2 - 130, BAR + 140, 260, 100, 14, 0x000000, 170);
         ui_text_center(&canvas, WIDTH / 2 - 130, BAR + 160, 260, "Game over", &face_h2, 0xffffff);
