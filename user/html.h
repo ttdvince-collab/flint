@@ -5,8 +5,12 @@
 #include "url.h"
 
 #define FIELD_VALUE_MAX 256
+#define STYLESHEETS_MAX 32
 #define LINE_RULE (-2)
 #define LINE_SPACER (-3)
+#define LINE_ROW_START (-4)
+#define LINE_COLUMN (-5)
+#define LINE_ROW_END (-6)
 
 enum face_index {
     FACE_UI,
@@ -132,7 +136,7 @@ struct page {
     int box_count;
     int box_capacity;
     int background;
-    char stylesheets[4][URL_MAX];
+    char stylesheets[STYLESHEETS_MAX][URL_MAX];
     int stylesheet_count;
     char title[128];
     int width;

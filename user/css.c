@@ -3,6 +3,8 @@
 #define COMPACT_MAX 4096
 #define VARIABLES_MAX 256
 #define VALUE_MAX 400
+#define AREA_TABLES 256
+#define AREAS_MAX 16
 
 struct variable {
     char name[48];
@@ -126,7 +128,7 @@ static bool parse_compound(const char **cursor, const char *end, struct css_comp
     memset(out, 0, sizeof(*out));
     if (p < end && is_name(*p) && !read_name(&p, end, out->tag, sizeof(out->tag)))
         return false;
-    while (p < end && !is_space(*p) && *p != '>') {
+    while (p < end && !is_space(*p) && *p != '>' && *p != '~' && *p != '+') {
         if (!strncmp(p, ":root", 5) && !out->tag[0]) {
             str_copy(out->tag, "html", sizeof(out->tag));
             p += 5;
@@ -136,6 +138,16 @@ static bool parse_compound(const char **cursor, const char *end, struct css_comp
             p++;
             while (p < end && is_name(*p))
                 p++;
+            continue;
+        }
+        if (!strncmp(p, ":not(", 5)) {
+            int depth = 0;
+            while (p < end) {
+                depth += *p == '(' ? 1 : *p == ')' ? -1 : 0;
+                p++;
+                if (!depth && p[-1] == ')')
+                    break;
+            }
             continue;
         }
         char kind = *p++;
@@ -161,6 +173,12 @@ static bool parse_selector(const char *start, const char *end, struct css_select
     for (;;) {
         while (p < end && (is_space(*p) || *p == '>'))
             p++;
+        if (p < end && (*p == '~' || *p == '+')) {
+            if (out->part_count)
+                out->part_count--;
+            p++;
+            continue;
+        }
         if (p >= end)
             break;
         if (out->part_count == CSS_PARTS || !parse_compound(&p, end, &out->parts[out->part_count++]))
@@ -189,9 +207,87 @@ struct value {
     char text[VALUE_MAX];
 };
 
+struct area {
+    int name;
+    int start;
+    int span;
+};
+
+static struct area area_tables[AREA_TABLES][AREAS_MAX];
+static int area_counts[AREA_TABLES];
+static int area_table_count;
+
+static int name_hash(const char *start, const char *end)
+{
+    uint32_t hash = 2166136261u;
+    for (; start < end; start++)
+        hash = (hash ^ (uint8_t)*start) * 16777619u;
+    return (int)(hash & 0x3fffffff) + 1;
+}
+
+static void add_area(int table, int name, int column)
+{
+    for (int i = 0; i < area_counts[table]; i++) {
+        struct area *area = &area_tables[table][i];
+        if (area->name != name)
+            continue;
+        if (column >= area->start + area->span)
+            area->span = column - area->start + 1;
+        return;
+    }
+    if (area_counts[table] < AREAS_MAX)
+        area_tables[table][area_counts[table]++] = (struct area){ name, column, 1 };
+}
+
+static int parse_areas(const char *value)
+{
+    if (area_table_count >= AREA_TABLES)
+        return CSS_UNSET;
+    int table = area_table_count++;
+    area_counts[table] = 0;
+    for (const char *p = value; *p;) {
+        while (*p && *p != '"' && *p != '\'')
+            p++;
+        if (!*p)
+            break;
+        char quote = *p++;
+        int column = 0;
+        while (*p && *p != quote) {
+            while (*p == ' ')
+                p++;
+            const char *start = p;
+            while (*p && *p != ' ' && *p != quote)
+                p++;
+            if (p > start) {
+                if (!(p - start == 1 && *start == '.'))
+                    add_area(table, name_hash(start, p), column);
+                column++;
+            }
+        }
+        if (*p)
+            p++;
+    }
+    return table;
+}
+
+bool css_grid_area(int table, int name, int *start, int *span)
+{
+    if (table < 0 || table >= area_table_count)
+        return false;
+    for (int i = 0; i < area_counts[table]; i++) {
+        if (area_tables[table][i].name == name) {
+            *start = area_tables[table][i].start;
+            *span = area_tables[table][i].span;
+            return true;
+        }
+    }
+    return false;
+}
+
 void css_variables_reset(void)
 {
     variable_count = 0;
+    area_table_count = 0;
 }
 
 void css_set_viewport(int width)
@@ -199,10 +295,14 @@ void css_set_viewport(int width)
     viewport = width > 0 ? width : 1024;
 }
 
-static void set_variable(const char *name, const char *value)
+static void set_variable(const char *name, const char *value, int scope)
 {
+    if (!scope)
+        return;
     for (int i = 0; i < variable_count; i++) {
         if (!strcmp(variables[i].name, name)) {
+            if (scope < 2)
+                return;
             str_copy(variables[i].value, value, VALUE_MAX);
             return;
         }
@@ -597,8 +697,244 @@ static int border_value(const char *value)
     return color == CSS_UNSET ? 0xd0d0d0 : color;
 }
 
+static int percent_value(const char *value)
+{
+    const char *p = value;
+    int hundredths;
+    if (!parse_number(&p, &hundredths) || *p != '%')
+        return CSS_UNSET;
+    return hundredths;
+}
+
+static const char *next_track(const char *p, char *out, size_t size)
+{
+    while (*p == ' ')
+        p++;
+    size_t length = 0;
+    int depth = 0;
+    while (*p && (depth || *p != ' ')) {
+        depth += *p == '(' ? 1 : *p == ')' ? -1 : 0;
+        if (length + 1 < size)
+            out[length++] = *p;
+        p++;
+    }
+    out[length] = 0;
+    return p;
+}
+
+static int track_pixels(const char *track)
+{
+    if (!strncmp(track, "minmax(", 7)) {
+        const char *comma = track;
+        while (*comma && *comma != ',')
+            comma++;
+        if (!*comma)
+            return 0;
+        comma++;
+        while (*comma == ' ')
+            comma++;
+        if (contains(comma, "fr") || !strncmp(comma, "auto", 4))
+            return 0;
+        int value = parse_length(comma, false);
+        return value > 0 ? value : 0;
+    }
+    if (contains(track, "fr") || !strcmp(track, "auto") || contains(track, "%"))
+        return 0;
+    int value = parse_length(track, false);
+    return value > 0 && value != CSS_UNSET ? value : 0;
+}
+
+static void apply_grid(struct css_style *style, const char *value)
+{
+    if (!strcmp(value, "none") || !*value)
+        return;
+    int count = 0;
+    int first = -1;
+    int last = 0;
+    for (const char *p = value; *p;) {
+        char track[96];
+        p = next_track(p, track, sizeof(track));
+        if (!track[0])
+            break;
+        if (track[0] == '[')
+            continue;
+        if (!strncmp(track, "repeat(", 7)) {
+            const char *inner = track + 7;
+            int times = 0;
+            bool automatic = !strncmp(inner, "auto-fill", 9) || !strncmp(inner, "auto-fit", 8);
+            while (*inner >= '0' && *inner <= '9')
+                times = times * 10 + *inner++ - '0';
+            while (*inner && *inner != ',')
+                inner++;
+            if (*inner)
+                inner++;
+            while (*inner == ' ')
+                inner++;
+            if (automatic) {
+                int minimum = 0;
+                if (!strncmp(inner, "minmax(", 7))
+                    minimum = parse_length(inner + 7, false);
+                else
+                    minimum = parse_length(inner, false);
+                set(style, PROP_GRID_COLUMNS, -(minimum > 40 && minimum != CSS_UNSET ? minimum : 240));
+                return;
+            }
+            int width = track_pixels(inner);
+            count += times;
+            first = first < 0 ? width : first;
+            last = width;
+            continue;
+        }
+        int width = track_pixels(track);
+        count++;
+        first = first < 0 ? width : first;
+        last = width;
+    }
+    set(style, PROP_GRID_COLUMNS, count);
+    set(style, PROP_GRID_FIRST, first < 0 ? 0 : first);
+    set(style, PROP_GRID_LAST, last);
+}
+
+static int read_int(const char **p)
+{
+    while (**p == ' ')
+        (*p)++;
+    bool negative = **p == '-';
+    if (negative)
+        (*p)++;
+    int value = 0;
+    bool any = false;
+    while (**p >= '0' && **p <= '9') {
+        value = value * 10 + *(*p)++ - '0';
+        any = true;
+    }
+    return !any ? 0 : negative ? -value : value;
+}
+
+static void apply_grid_column(struct css_style *style, const char *value)
+{
+    const char *p = value;
+    int start = 0;
+    int span = 1;
+    if (!strncmp(p, "span", 4)) {
+        p += 4;
+        span = read_int(&p);
+    } else {
+        start = read_int(&p);
+        while (*p == ' ')
+            p++;
+        if (!strncmp(p, "auto", 4))
+            p += 4;
+        while (*p == ' ')
+            p++;
+        if (*p == '/') {
+            p++;
+            while (*p == ' ')
+                p++;
+            if (!strncmp(p, "span", 4)) {
+                p += 4;
+                span = read_int(&p);
+            } else {
+                int end = read_int(&p);
+                span = end < 0 ? 99 : start > 0 && end > start ? end - start : 1;
+            }
+        }
+    }
+    set(style, PROP_GRID_START, start > 0 ? start : 0);
+    set(style, PROP_GRID_SPAN, span > 0 ? span : 1);
+}
+
+static bool clipped_value(const char *value)
+{
+    return !strncmp(value, "rect(", 5) || !strncmp(value, "inset(50%", 9) || !strncmp(value, "inset(100%", 10) ||
+           !strncmp(value, "polygon(0 0,0 0", 15);
+}
+
+static bool offscreen_length(const char *value)
+{
+    int length = parse_length(value, false);
+    return length != CSS_UNSET && length <= -30;
+}
+
+static void apply_flex(struct css_style *style, const char *value)
+{
+    const char *last = value;
+    for (const char *p = value; *p; p++)
+        if (*p == ' ')
+            last = p + 1;
+    int percent = percent_value(last);
+    if (percent != CSS_UNSET)
+        set(style, PROP_PERCENT, percent);
+    else if (last != value) {
+        int length = parse_length(last, false);
+        if (length > 40 && length != CSS_UNSET)
+            set(style, PROP_WIDTH, length);
+    }
+}
+
 static void apply_declaration(struct css_style *style, const char *name, const char *value)
 {
+    if (!strcmp(name, "position")) {
+        set(style, PROP_POSITION, !strcmp(value, "absolute") || !strcmp(value, "fixed"));
+        return;
+    }
+    if (!strcmp(name, "clip") || !strcmp(name, "clip-path")) {
+        if (clipped_value(value))
+            set(style, PROP_CLIPPED, 1);
+        return;
+    }
+    if (!strcmp(name, "left") || !strcmp(name, "top") || !strcmp(name, "right") || !strcmp(name, "inset-inline-start")) {
+        if (offscreen_length(value))
+            set(style, PROP_OFFSCREEN, 1);
+        return;
+    }
+    if (!strcmp(name, "text-indent")) {
+        int length = parse_length(value, false);
+        if (length != CSS_UNSET && length <= -900)
+            set(style, PROP_OFFSCREEN, 1);
+        return;
+    }
+    if (!strcmp(name, "grid-template-columns")) {
+        apply_grid(style, value);
+        return;
+    }
+    if (!strcmp(name, "grid-template-areas")) {
+        set(style, PROP_GRID_AREAS, parse_areas(value));
+        return;
+    }
+    if (!strcmp(name, "grid-area")) {
+        const char *end = value;
+        while (*end && *end != ' ' && *end != '/')
+            end++;
+        if (end > value && (*value < '0' || *value > '9'))
+            set(style, PROP_GRID_AREA, name_hash(value, end));
+        return;
+    }
+    if (!strcmp(name, "grid-column")) {
+        apply_grid_column(style, value);
+        return;
+    }
+    if (!strcmp(name, "grid-template") || !strcmp(name, "grid")) {
+        const char *slash = value;
+        while (*slash && *slash != '/')
+            slash++;
+        if (*slash) {
+            slash++;
+            while (*slash == ' ')
+                slash++;
+            if (strncmp(slash, "auto-flow", 9))
+                apply_grid(style, slash);
+        }
+        return;
+    }
+    if (!strcmp(name, "flex") || !strcmp(name, "flex-basis")) {
+        apply_flex(style, value);
+        return;
+    }
+    if (!strcmp(name, "width") && percent_value(value) != CSS_UNSET) {
+        set(style, PROP_PERCENT, percent_value(value));
+        return;
+    }
     if (!strcmp(name, "display"))
         set(style, PROP_DISPLAY, display_value(value));
     else if (!strcmp(name, "visibility"))
@@ -666,7 +1002,7 @@ static void trim(char *text)
     memmove(text, start, strlen(start) + 1);
 }
 
-static void parse_declarations(const char *start, const char *end, struct css_style *style)
+static void parse_declarations(const char *start, const char *end, struct css_style *style, int scope)
 {
     while (start < end) {
         const char *stop = find_any(start, end, ";");
@@ -690,7 +1026,7 @@ static void parse_declarations(const char *start, const char *end, struct css_st
             trim(name);
             trim(value.text);
             if (name[0] == '-' && name[1] == '-') {
-                set_variable(name, value.text);
+                set_variable(name, value.text, scope);
             } else {
                 struct value expanded;
                 expand_variables(value.text, expanded.text, sizeof(expanded.text), 0);
@@ -709,7 +1045,7 @@ void css_style_clear(struct css_style *style)
 
 void css_inline(const char *text, struct css_style *style)
 {
-    parse_declarations(text, text + strlen(text), style);
+    parse_declarations(text, text + strlen(text), style, 1);
 }
 
 static uint32_t hash_name(const char *name)
@@ -803,14 +1139,21 @@ static void add_rules(struct css *css, const char *start, const char *end, const
 static int read_pixels(const char *text)
 {
     int value = 0;
+    int fraction = 0;
+    int scale = 1;
     while (*text >= '0' && *text <= '9')
         value = value * 10 + (*text++ - '0');
-    if (*text == '.')
-        while (*++text >= '0' && *text <= '9')
-            ;
+    if (*text == '.') {
+        while (*++text >= '0' && *text <= '9') {
+            if (scale < 1000) {
+                fraction = fraction * 10 + (*text - '0');
+                scale *= 10;
+            }
+        }
+    }
     if (!strncmp(text, "em", 2) || !strncmp(text, "rem", 3))
-        value *= 16;
-    return value;
+        return value * 16 + fraction * 16 / scale;
+    return value + (fraction * 2 >= scale ? 1 : 0);
 }
 
 static bool width_query_fails(const char *text, const char *name, int width, bool maximum)
@@ -826,18 +1169,73 @@ static bool width_query_fails(const char *text, const char *name, int width, boo
     return false;
 }
 
+static bool range_query_fails(const char *text, int width)
+{
+    for (const char *p = text; *p; p++) {
+        if (strncmp(p, "width", 5) || (p > text && (p[-1] == '-' || (p[-1] >= 'a' && p[-1] <= 'z'))))
+            continue;
+        const char *q = p + 5;
+        bool less = *q == '<';
+        bool greater = *q == '>';
+        if (!less && !greater)
+            continue;
+        q++;
+        bool equal = *q == '=';
+        q += equal;
+        int limit = read_pixels(q);
+        if (less && (equal ? width > limit : width >= limit))
+            return true;
+        if (greater && (equal ? width < limit : width <= limit))
+            return true;
+    }
+    return false;
+}
+
 static bool media_applies(const struct css *css, const char *start, const char *end)
 {
     static char text[COMPACT_MAX];
     compact(start, end, text);
     if (contains(text, "print") && !contains(text, "screen") && !contains(text, "all"))
         return false;
-    if (contains(text, "speech") || contains(text, "color-scheme:dark") || contains(text, "orientation:portrait"))
-        return false;
+    static const char *const never[] = { "speech", "color-scheme:dark", "orientation:portrait", "forced-colors:active",
+                                         "prefers-contrast:more", "inverted-colors:inverted", "hover:none",
+                                         "pointer:coarse", "monochrome", "prefers-reduced-motion:reduce",
+                                         "-ms-high-contrast" };
+    for (size_t i = 0; i < sizeof(never) / sizeof(never[0]); i++)
+        if (contains(text, never[i]))
+            return !strncmp(text, "not", 3);
     return !width_query_fails(text, "max-width:", css->viewport_width, true) &&
-           !width_query_fails(text, "min-width:", css->viewport_width, false);
+           !width_query_fails(text, "min-width:", css->viewport_width, false) &&
+           !range_query_fails(text, css->viewport_width);
 }
 
+static bool root_selector(const char *start, const char *end)
+{
+    while (start < end && is_space(*start))
+        start++;
+    while (end > start && is_space(end[-1]))
+        end--;
+    size_t length = (size_t)(end - start);
+    static const char *const names[] = { ":root", "html", "body", "*", ":host", "html:root", ":root:root" };
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+        if (length == strlen(names[i]) && !strncmp(start, names[i], length))
+            return true;
+    return false;
+}
+
+static int variable_scope(const char *start, const char *end)
+{
+    for (const char *p = start; p + 4 < end; p++)
+        if (!strncmp(p, "dark", 4) || !strncmp(p, "night", 5))
+            return 0;
+    while (start < end) {
+        const char *comma = find_any(start, end, ",");
+        if (root_selector(start, comma))
+            return 2;
+        start = comma + 1;
+    }
+    return 1;
+}
 
 static const char *parse_rules(struct css *css, const char *p, const char *end, bool nested)
 {
@@ -875,7 +1273,7 @@ static const char *parse_rules(struct css *css, const char *p, const char *end, 
         const char *close = skip_block(brace + 1, end);
         struct css_style style;
         css_style_clear(&style);
-        parse_declarations(brace + 1, close - 1, &style);
+        parse_declarations(brace + 1, close - 1, &style, variable_scope(p, brace));
         add_rules(css, p, brace, &style);
         p = close;
     }
@@ -884,7 +1282,7 @@ static const char *parse_rules(struct css *css, const char *p, const char *end, 
 void css_parse(struct css *css, const char *text, size_t length)
 {
     if (!css->viewport_width)
-        css->viewport_width = 1024;
+        css->viewport_width = viewport;
     parse_rules(css, text, text + length, false);
 }
 static bool has_class(const char *classes, const char *name)

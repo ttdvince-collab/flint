@@ -6,6 +6,8 @@
 #define MIN_IMAGE 16
 #define MAX_IMAGE_HEIGHT 1600
 #define ELEMENT_DEPTH 64
+#define ROW_DEPTH 8
+#define SCAN_LIMIT 400000
 #define LIST_INDENT 24
 #define BLANK_HEIGHT 10
 #define FIELD_HEIGHT 26
@@ -25,6 +27,10 @@ struct computed {
     bool in_cell;
     bool in_flex;
     bool flex_row;
+    bool in_item;
+    bool item_inline;
+    bool closed_details;
+    int row;
     int gap;
     int image_limit;
     bool list_none;
@@ -43,6 +49,21 @@ struct ink {
     int face;
     int color;
     int background;
+};
+
+struct row {
+    int columns;
+    int count;
+    int index;
+    int track;
+    int left;
+    int right;
+    int cursor;
+    int gap;
+    int first;
+    int last;
+    bool grid;
+    int areas;
 };
 
 struct builder {
@@ -69,6 +90,8 @@ struct builder {
     char bullet[16];
     bool bullet_pending;
     struct css_style element_css;
+    struct row rows[ROW_DEPTH];
+    int row_depth;
 };
 
 static bool grow(void **array, int *capacity, int needed, size_t item)
@@ -305,6 +328,14 @@ static void flush_word(struct builder *b)
     b->word_length = 0;
 }
 
+static void push_marker(struct builder *b, int marker)
+{
+    flush_word(b);
+    break_line(b);
+    current_line(b->page)->image = marker;
+    push_line(b);
+}
+
 static void add_char(struct builder *b, char c)
 {
     if (b->pre) {
@@ -500,7 +531,22 @@ static const char *skip_element(const char *cursor, const char *name)
 {
     size_t length = strlen(name);
     int depth = 1;
+    bool raw = !strcmp(name, "script") || !strcmp(name, "style");
     while (*cursor) {
+        if (*cursor == '<' && !raw && !strncmp(cursor, "<!--", 4)) {
+            cursor += 4;
+            while (*cursor && strncmp(cursor, "-->", 3))
+                cursor++;
+            continue;
+        }
+        if (*cursor == '<' && !raw && (!strncmp(cursor, "<script", 7) || !strncmp(cursor, "<style", 6))) {
+            const char *inner = cursor[2] == 'c' ? "script" : "style";
+            while (*cursor && *cursor != '>')
+                cursor++;
+            if (*cursor)
+                cursor = skip_element(cursor + 1, inner);
+            continue;
+        }
         if (*cursor == '<') {
             bool closing = cursor[1] == '/';
             const char *p = cursor + (closing ? 2 : 1);
@@ -508,7 +554,7 @@ static const char *skip_element(const char *cursor, const char *name)
             while (i < length && lower(p[i]) == name[i])
                 i++;
             char after = p[i];
-            if (i == length && (after == '>' || after == ' ' || after == '\n' || after == '/' || after == '\t'))
+            if (i == length && (after == '>' || after == ' ' || after == '\n' || after == '/' || after == '\t' || after == '\r'))
                 depth += closing ? -1 : 1;
             if (!depth) {
                 while (*cursor && *cursor != '>')
@@ -1016,7 +1062,7 @@ static void add_stylesheet(struct builder *b, const char *tag, const char *end)
     char rel[64] = "";
     char media[64] = "";
     char href[URL_MAX];
-    if (page->stylesheet_count == 4 || !attribute(tag, end, "rel", rel, sizeof(rel)) ||
+    if (page->stylesheet_count == STYLESHEETS_MAX || !attribute(tag, end, "rel", rel, sizeof(rel)) ||
         !attribute(tag, end, "href", href, sizeof(href)) || !href[0])
         return;
     lowercase(rel);
@@ -1148,8 +1194,12 @@ static void inherit(struct builder *b, const char *name, const struct css_style 
         c->list_none = v[PROP_LIST_STYLE];
     if (NAME_IS(name, "td", "th"))
         c->in_cell = true;
+    c->closed_details = false;
     c->in_flex = parent->flex_row;
+    c->in_item = parent->in_item || (parent->flex_row && parent->item_inline);
+    c->item_inline = false;
     c->flex_row = false;
+    c->row = -1;
     c->gap = 0;
 }
 
@@ -1217,6 +1267,10 @@ static void leave_element(struct builder *b)
         close_box(b, c->box);
         return;
     }
+    if (c->row >= 0) {
+        push_marker(b, LINE_ROW_END);
+        b->row_depth = c->row;
+    }
     break_line(b);
     push_spacer(b, c->padding_bottom);
     close_box(b, c->box);
@@ -1224,6 +1278,255 @@ static void leave_element(struct builder *b)
     b->limit = c->limit_before;
     push_spacer(b, c->margin_bottom);
     b->x = b->indent;
+}
+
+static const char *tag_name(const char *cursor, char *name, size_t size, bool *closing)
+{
+    *closing = cursor[1] == '/';
+    const char *p = cursor + (*closing ? 2 : 1);
+    size_t length = 0;
+    while (*p && *p != '>' && *p != ' ' && *p != '/' && *p != '\n' && *p != '\t' && *p != '\r') {
+        if (length + 1 < size)
+            name[length++] = lower(*p);
+        p++;
+    }
+    name[length] = 0;
+    char quote = 0;
+    while (*p && (quote || *p != '>')) {
+        if ((*p == '"' || *p == '\'') && (!quote || quote == *p))
+            quote = quote ? 0 : *p;
+        p++;
+    }
+    return p;
+}
+
+static void finish_child(int *count, bool *content)
+{
+    *count += *content;
+    *content = false;
+}
+
+static void scan_children(const char *cursor, int *count, int *chars)
+{
+    *count = 0;
+    *chars = 0;
+    int depth = 0;
+    bool content = false;
+    const char *limit = cursor + SCAN_LIMIT;
+    while (*cursor && cursor < limit) {
+        if (*cursor != '<') {
+            bool visible = *cursor != ' ' && *cursor != '\n' && *cursor != '\t' && *cursor != '\r';
+            *chars += visible;
+            content = content || (visible && depth);
+            cursor++;
+            continue;
+        }
+        if (!strncmp(cursor, "<!--", 4)) {
+            cursor += 4;
+            while (*cursor && strncmp(cursor, "-->", 3))
+                cursor++;
+            cursor += *cursor ? 3 : 0;
+            continue;
+        }
+        char name[16];
+        bool closing;
+        const char *end = tag_name(cursor, name, sizeof(name), &closing);
+        const char *next = *end ? end + 1 : end;
+        if (!name[0]) {
+            cursor = next;
+            continue;
+        }
+        if (closing) {
+            if (!depth)
+                return;
+            if (!--depth)
+                finish_child(count, &content);
+            cursor = next;
+            continue;
+        }
+        if (NAME_IS(name, "script", "style", "template", "noscript", "svg", "iframe")) {
+            if (!strcmp(name, "svg")) {
+                content = true;
+                if (!depth)
+                    finish_child(count, &content);
+            }
+            cursor = skip_element(next, name);
+            continue;
+        }
+        bool void_element = NAME_IS(name, "img", "br", "hr", "input", "meta", "link", "area", "base", "col", "wbr",
+                                    "source", "embed", "param", "track") ||
+                            (end > cursor && end[-1] == '/');
+        if (NAME_IS(name, "img", "input", "video", "button", "select", "textarea", "canvas", "picture"))
+            content = true;
+        if (void_element && !depth)
+            finish_child(count, &content);
+        if (!void_element)
+            depth++;
+        cursor = next;
+    }
+    finish_child(count, &content);
+}
+
+static int grid_columns(const struct builder *b, const struct css_style *css)
+{
+    int columns = css->values[PROP_GRID_COLUMNS];
+    int width = b->limit - b->indent;
+    if (columns < 0) {
+        int minimum = -columns;
+        columns = width / minimum;
+    }
+    return columns < 1 ? 1 : columns > 24 ? 24 : columns;
+}
+
+static bool start_row(struct builder *b, const char *name, const struct css_style *css, const char *content,
+                      struct computed *c, int *children)
+{
+    *children = -1;
+    int display = css->values[PROP_DISPLAY];
+    bool grid = display == DISPLAY_GRID && css->values[PROP_GRID_COLUMNS] != CSS_UNSET;
+    bool flex = display == DISPLAY_FLEX && css->values[PROP_FLEX_COLUMN] != 1;
+    if (!grid && !flex)
+        return false;
+    int count, chars;
+    scan_children(content, &count, &chars);
+    *children = count;
+    if (b->row_depth >= ROW_DEPTH || b->page->monospace || NAME_IS(name, "ul", "ol", "table"))
+        return false;
+    if (count < 2)
+        return false;
+    int width = b->limit - b->indent;
+    int columns = grid ? grid_columns(b, css) : count;
+    if (columns < 2)
+        return false;
+    if (!grid && (count > 6 || chars * style_now(b)->size * 11 / 20 < width * 9 / 10))
+        return false;
+    if (!grid && width / columns < 110)
+        return false;
+    struct row *row = &b->rows[b->row_depth];
+    int gap = css->values[PROP_GAP] != CSS_UNSET ? css->values[PROP_GAP] : grid ? 16 : 20;
+    *row = (struct row){ columns, count, 0, 0, b->indent, b->limit, b->indent, gap < 8 ? 12 : gap,
+                         grid ? css->values[PROP_GRID_FIRST] : 0, grid ? css->values[PROP_GRID_LAST] : 0, grid, -1 };
+    row->areas = grid && css->values[PROP_GRID_AREAS] != CSS_UNSET ? css->values[PROP_GRID_AREAS] : -1;
+    if (row->first == CSS_UNSET)
+        row->first = 0;
+    if (row->last == CSS_UNSET || columns < 2)
+        row->last = 0;
+    c->row = b->row_depth++;
+    c->flex_row = false;
+    return true;
+}
+
+static int column_width(const struct row *row, int column, const struct css_style *css)
+{
+    int remaining = row->columns - column;
+    int room = row->right - row->cursor - row->gap * (remaining - 1);
+    int full = row->right - row->left - row->gap * (row->columns - 1);
+    if (column == 0 && row->first > 0 && row->first < full / 2)
+        return row->first;
+    if (column == row->columns - 1 || remaining <= 1)
+        return room;
+    if (row->last > 0 && row->last < full / 2) {
+        int middle = room - row->last - row->gap;
+        return middle / (remaining - 1);
+    }
+    if (!row->grid) {
+        int percent = css->values[PROP_PERCENT];
+        if (percent != CSS_UNSET && percent >= 800 && percent <= 9000)
+            return full * percent / 10000 < room ? full * percent / 10000 : room;
+        int width = css->values[PROP_WIDTH];
+        if (width > 60 && width < room)
+            return width;
+    }
+    return room / remaining;
+}
+
+static int track_x(const struct row *row, int track)
+{
+    int full = row->right - row->left - row->gap * (row->columns - 1);
+    int first = row->first > 0 && row->first < full - 80 ? row->first : 0;
+    int last = row->last > 0 && row->last < full - first - 80 && row->columns > 1 ? row->last : 0;
+    int flexible = row->columns - (first ? 1 : 0) - (last ? 1 : 0);
+    int unit = flexible > 0 ? (full - first - last) / flexible : 0;
+    int x = row->left;
+    for (int i = 0; i < track; i++) {
+        int width = i == 0 && first ? first : i == row->columns - 1 && last ? last : unit;
+        x += width + row->gap;
+    }
+    return x;
+}
+
+static void new_grid_row(struct builder *b, struct row *row)
+{
+    push_marker(b, LINE_ROW_END);
+    push_marker(b, LINE_ROW_START);
+    row->track = 0;
+}
+
+static void enter_grid_cell(struct builder *b, struct row *row, const struct css_style *css)
+{
+    int start = css->values[PROP_GRID_START] > 0 ? css->values[PROP_GRID_START] - 1 : -1;
+    int span = css->values[PROP_GRID_SPAN] > 0 ? css->values[PROP_GRID_SPAN] : 1;
+    int area_start, area_span;
+    if (css->values[PROP_GRID_AREA] != CSS_UNSET &&
+        css_grid_area(row->areas, css->values[PROP_GRID_AREA], &area_start, &area_span)) {
+        start = area_start;
+        span = area_span;
+    }
+    span = span > row->columns ? row->columns : span;
+    if (start >= row->columns)
+        start = -1;
+    if (row->index) {
+        if ((start >= 0 && start < row->track) || row->track + span > row->columns ||
+            (start >= 0 && start + span > row->columns))
+            new_grid_row(b, row);
+        else
+            push_marker(b, LINE_COLUMN);
+    }
+    int track = start >= 0 ? start : row->track;
+    track = track + span > row->columns ? row->columns - span : track;
+    int left = track_x(row, track);
+    int right = track + span >= row->columns ? row->right : track_x(row, track + span) - row->gap;
+    b->indent = left;
+    b->limit = right > left + 40 ? right : left + 40;
+    row->track = track + span;
+    row->index++;
+    b->x = b->indent;
+}
+
+static void enter_column(struct builder *b, struct row *row, const struct css_style *css)
+{
+    if (row->grid) {
+        enter_grid_cell(b, row, css);
+        return;
+    }
+    int column = row->index % row->columns;
+    if (row->index && !column) {
+        push_marker(b, LINE_ROW_END);
+        push_marker(b, LINE_ROW_START);
+        row->cursor = row->left;
+    } else if (row->index) {
+        push_marker(b, LINE_COLUMN);
+    }
+    int width = column_width(row, column, css);
+    width = width < 60 ? 60 : width;
+    b->indent = row->cursor;
+    b->limit = row->cursor + width;
+    row->cursor += width + row->gap;
+    row->index++;
+    b->x = b->indent;
+}
+
+static bool hidden_style(const struct css_style *css)
+{
+    const int *v = css->values;
+    if (v[PROP_CLIPPED] == 1 && v[PROP_POSITION] == 1)
+        return true;
+    if (v[PROP_OFFSCREEN] == 1 && v[PROP_POSITION] == 1)
+        return true;
+    if (v[PROP_POSITION] == 1 && (v[PROP_WIDTH] == 1 || v[PROP_HEIGHT] == 1 || v[PROP_HEIGHT] == 0))
+        return true;
+    return v[PROP_OFFSCREEN] == 1 && v[PROP_POSITION] == CSS_UNSET && v[PROP_CLIPPED] == CSS_UNSET &&
+           v[PROP_WIDTH] == CSS_UNSET;
 }
 
 static bool implicitly_closes(const char *open, const char *name)
@@ -1254,7 +1557,8 @@ static bool enter_element(struct builder *b, const char *name, const char *tag, 
     element_style(b, tag, end, depth, &css);
     b->element_css = css;
     bool protected = NAME_IS(name, "html", "body", "main");
-    if (!protected && (css.values[PROP_DISPLAY] == DISPLAY_NONE || css.values[PROP_VISIBILITY] == 1))
+    if (!protected && (css.values[PROP_DISPLAY] == DISPLAY_NONE || css.values[PROP_VISIBILITY] == 1 ||
+                       hidden_style(&css)))
         return true;
     if (!pushed || b->depth >= ELEMENT_DEPTH)
         return false;
@@ -1269,8 +1573,13 @@ static bool enter_element(struct builder *b, const char *name, const char *tag, 
     if (display == DISPLAY_GRID)
         c.image_limit = 320;
     const struct computed *parent = style_now(b);
+    struct row *row = parent->row >= 0 ? &b->rows[parent->row] : 0;
+    if (row)
+        block = true;
     if ((parent->in_cell || parent->flex_row) &&
         !NAME_IS(name, "table", "tr", "td", "th", "ul", "ol", "li"))
+        block = false;
+    if (parent->in_item && !parent->in_cell && !NAME_IS(name, "table", "tr", "td", "th"))
         block = false;
     if (parent->flex_row && (NAME_IS(name, "ul", "ol", "li")))
         block = false;
@@ -1284,12 +1593,25 @@ static bool enter_element(struct builder *b, const char *name, const char *tag, 
         c.gap = css.values[PROP_GAP] != CSS_UNSET ? css.values[PROP_GAP] : 0;
     }
     char unused[32];
+    if (!strcmp(name, "details") && !attribute(tag, end, "open", unused, sizeof(unused)))
+        c.closed_details = true;
     bool cell_color = NAME_IS(name, "td", "th") && attribute(tag, end, "bgcolor", unused, sizeof(unused));
     if (NAME_IS(name, "table", "tr"))
         c.in_cell = false;
     if (block) {
+        if (row)
+            enter_column(b, row, &css);
+        int children;
+        bool rows = start_row(b, name, &css, end + 1, &c, &children);
+        c.item_inline = c.flex_row && children >= 2;
         c.line_align = c.flex_row && css.values[PROP_JUSTIFY] == ALIGN_CENTER ? ALIGN_CENTER : c.align;
         enter_block(b, name, &css, &c);
+        if (rows) {
+            b->rows[c.row].left = b->indent;
+            b->rows[c.row].right = b->limit;
+            b->rows[c.row].cursor = b->indent;
+            push_marker(b, LINE_ROW_START);
+        }
     } else {
         flush_word(b);
         if (cell_color && is_color(css.values[PROP_BACKGROUND]))
@@ -1418,6 +1740,8 @@ static const char *handle_tag(struct builder *b, const char *cursor)
     if (NAME_IS(name, "script", "template", "iframe", "object", "noembed", "math") || other_language ||
         (!void_element && hidden(p, end)))
         return skip_element(next, name);
+    if (style_now(b)->closed_details && strcmp(name, "summary"))
+        return void_element ? next : skip_element(next, name);
     bool consumed = NAME_IS(name, "textarea", "button", "select", "svg");
     bool self_closing = end > p && end[-1] == '/';
     if (enter_element(b, name, p, end, !(void_element || consumed || self_closing)))
@@ -1484,6 +1808,10 @@ static void measure_line(struct page *page, struct line *line)
         line->height = line->space;
         return;
     }
+    if (line->image <= LINE_ROW_START) {
+        line->height = 0;
+        return;
+    }
     int ascent = 0;
     int descent = 0;
     for (int r = 0; r < line->run_count; r++) {
@@ -1509,13 +1837,28 @@ static void finish(struct builder *b)
         if (page->boxes[i].last_line >= page->line_count)
             page->boxes[i].last_line = page->line_count - 1;
     int y = 0;
+    int bottom = 0;
+    int tops[ROW_DEPTH * 2];
+    int bottoms[ROW_DEPTH * 2];
+    int depth = 0;
     for (int i = 0; i < page->line_count; i++) {
         struct line *line = &page->lines[i];
         measure_line(page, line);
+        if (line->image == LINE_ROW_START && depth < ROW_DEPTH * 2) {
+            tops[depth] = y;
+            bottoms[depth++] = y;
+        } else if (line->image == LINE_COLUMN && depth) {
+            bottoms[depth - 1] = y > bottoms[depth - 1] ? y : bottoms[depth - 1];
+            y = tops[depth - 1];
+        } else if (line->image == LINE_ROW_END && depth) {
+            depth--;
+            y = y > bottoms[depth] ? y : bottoms[depth];
+        }
         line->y = y;
         y += line->height;
+        bottom = y > bottom ? y : bottom;
     }
-    page->height = y;
+    page->height = bottom;
 }
 
 static void start_builder(struct builder *b, struct page *page, bool mono)
@@ -1524,7 +1867,8 @@ static void start_builder(struct builder *b, struct page *page, bool mono)
     b->link = -1;
     b->form = -1;
     b->limit = page->width;
-    b->root = (struct computed){ .color = CSS_UNSET, .background = CSS_TRANSPARENT, .size = BASE_SIZE, .weight = 400,
+    b->row_depth = 0;
+    b->root = (struct computed){ .row = -1, .color = CSS_UNSET, .background = CSS_TRANSPARENT, .size = BASE_SIZE, .weight = 400,
                                  .mono = mono, .underline = true, .align = ALIGN_LEFT, .line_align = ALIGN_LEFT,
                                  .block = true, .box = -1,
                                  .link_before = -1 };

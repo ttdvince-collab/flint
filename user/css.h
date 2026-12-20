@@ -34,6 +34,17 @@ enum css_property {
     PROP_JUSTIFY,
     PROP_GAP,
     PROP_BLEND,
+    PROP_POSITION,
+    PROP_CLIPPED,
+    PROP_OFFSCREEN,
+    PROP_GRID_COLUMNS,
+    PROP_GRID_FIRST,
+    PROP_GRID_LAST,
+    PROP_PERCENT,
+    PROP_GRID_START,
+    PROP_GRID_SPAN,
+    PROP_GRID_AREAS,
+    PROP_GRID_AREA,
     PROP_COUNT
 };
 
@@ -97,5 +108,6 @@ void css_match(const struct css *css, const struct css_element *chain, int depth
 void css_inline(const char *text, struct css_style *style);
 int css_color(const char *text);
 void css_variables_reset(void);
+bool css_grid_area(int table, int name, int *start, int *span);
 void css_set_viewport(int width);
 void css_clear(struct css *css);

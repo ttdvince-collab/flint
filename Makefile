@@ -162,10 +162,13 @@ $(addprefix $(BUILD)/rootfs/bin/,$(WEB_PROGRAMS)): $(BUILD)/rootfs/bin/%: $(BUIL
 	$(LD) -nostdlib -static -z max-page-size=0x1000 -T user/linker.ld $< $(BUILD)/libweb.a $(BUILD)/libbearssl.a \
 		$(BUILD)/libwebpdec.a $(BUILD)/libflint.a -o $@
 
-$(BUILD)/initrd.tar: $(PROGRAM_BINARIES) $(ROOTFS_FILES) assets/wallpaper-stars.jpg
+$(BUILD)/initrd.tar: $(PROGRAM_BINARIES) $(ROOTFS_FILES) assets/wallpaper-stars.jpg $(BUILD)/flint.elf limine.conf LICENSE
 	cp $(ROOTFS_FILES) $(BUILD)/rootfs/
-	mkdir -p $(BUILD)/rootfs/wallpapers
+	mkdir -p $(BUILD)/rootfs/wallpapers $(BUILD)/rootfs/system
 	cp assets/wallpaper-stars.jpg $(BUILD)/rootfs/wallpapers/stars.jpg
+	cp $(BUILD)/flint.elf $(BUILD)/rootfs/system/kernel.elf
+	cp limine.conf $(BUILD)/rootfs/system/limine.conf
+	cp LICENSE $(BUILD)/rootfs/system/license.txt
 	tar --format=ustar -cf $@ -C $(BUILD)/rootfs .
 
 $(ISO): $(BUILD)/flint.elf $(BUILD)/initrd.tar limine.conf limine/limine.h

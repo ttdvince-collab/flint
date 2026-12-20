@@ -89,7 +89,7 @@ static bool ignore_styles;
 static int plain_text_length;
 static struct image images[MAX_IMAGES];
 static int image_count;
-static char pending[MAX_IMAGES + 4][URL_MAX];
+static char pending[MAX_IMAGES + STYLESHEETS_MAX][URL_MAX];
 static int pending_count;
 static int pending_next;
 static int stylesheet_count;
@@ -380,10 +380,8 @@ static void draw_content(void)
     for (int i = 0; i < page->line_count; i++) {
         const struct line *line = &page->lines[i];
         int top = origin + line->y;
-        if (top + line->height < TOOLBAR_HEIGHT)
+        if (top + line->height < TOOLBAR_HEIGHT || top >= canvas.height)
             continue;
-        if (top >= canvas.height)
-            break;
         if (line->image >= 0)
             draw_image(line, top);
         else if (line->image == LINE_RULE)
@@ -532,7 +530,7 @@ static void queue_resource(const char *url)
     for (int i = 0; i < pending_count; i++)
         if (!strcmp(pending[i], url))
             return;
-    if (pending_count < MAX_IMAGES + 4 && (!strncmp(url, "http://", 7) || !strncmp(url, "https://", 8)))
+    if (pending_count < MAX_IMAGES + STYLESHEETS_MAX && (!strncmp(url, "http://", 7) || !strncmp(url, "https://", 8)))
         str_copy(pending[pending_count++], url, URL_MAX);
 }
 
@@ -563,8 +561,8 @@ static void set_source(char *html, const char *url)
     str_copy(page_url, url, sizeof(page_url));
     css_clear(&sheet);
     css_variables_reset();
-    css_set_viewport(page_width);
-    sheet.viewport_width = page_width;
+    css_set_viewport(page_width + CONTENT_MARGIN * 2 + 12);
+    sheet.viewport_width = page_width + CONTENT_MARGIN * 2 + 12;
     ignore_styles = false;
     reset_page();
     struct page *plain = build_page(false);
@@ -732,7 +730,7 @@ static void load_next_resource(void)
         http_result_free(&result);
     layout_stale = true;
     bool done = pending_next == pending_count;
-    if (stylesheet || done || uptime_ms() - last_layout > RELAYOUT_MS)
+    if (pending_next == stylesheet_count || done || uptime_ms() - last_layout > RELAYOUT_MS)
         relayout();
     if (done) {
         loading = false;
@@ -923,17 +921,6 @@ static void page_key(int key)
         focus_next_field();
 }
 
-static const struct line *line_at(int y)
-{
-    if (!page || y < TOOLBAR_HEIGHT)
-        return 0;
-    int position = y - TOOLBAR_HEIGHT - CONTENT_MARGIN + scroll_y;
-    for (int i = 0; i < page->line_count; i++)
-        if (position >= page->lines[i].y && position < page->lines[i].y + page->lines[i].height)
-            return &page->lines[i];
-    return 0;
-}
-
 static const struct run *run_at(const struct line *line, int x)
 {
     int position = x - page_left - line_offset(page, line);
@@ -943,6 +930,32 @@ static const struct run *run_at(const struct line *line, int x)
             return run;
     }
     return 0;
+}
+
+static bool image_hit(const struct line *line, int x)
+{
+    if (line->image < 0)
+        return false;
+    const struct image_ref *image = &page->images[line->image];
+    int position = x - page_left - line_offset(page, line);
+    return position >= image->x && position < image->x + image->width;
+}
+
+static const struct line *line_at(int x, int y)
+{
+    if (!page || y < TOOLBAR_HEIGHT)
+        return 0;
+    int position = y - TOOLBAR_HEIGHT - CONTENT_MARGIN + scroll_y;
+    const struct line *fallback = 0;
+    for (int i = 0; i < page->line_count; i++) {
+        const struct line *line = &page->lines[i];
+        if (position < line->y || position >= line->y + line->height)
+            continue;
+        if (run_at(line, x) || image_hit(line, x))
+            return line;
+        fallback = fallback ? fallback : line;
+    }
+    return fallback;
 }
 
 static void click_field(int index)
@@ -990,7 +1003,7 @@ static void click(int x, int y)
     }
     editing = false;
     focused = -1;
-    const struct line *line = line_at(y);
+    const struct line *line = line_at(x, y);
     if (!line)
         return;
     const struct run *run = run_at(line, x);
@@ -1077,7 +1090,7 @@ int main(int argc, char **argv)
 {
     struct flint_fb_info screen;
     fb_info(&screen);
-    int width = (int)screen.width - 100 < 1100 ? (int)screen.width - 100 : 1100;
+    int width = (int)screen.width - 40 < 1400 ? (int)screen.width - 40 : 1400;
     int height = (int)screen.height - 180 < 760 ? (int)screen.height - 180 : 760;
     canvas = (struct surface){ malloc((size_t)width * height * 4), width, height, width };
     window_id = win_create("browser", width, height);

@@ -22,6 +22,7 @@
 #define INPUT_MAX 120
 #define FILE_HEADER 30
 #define FILE_ROW 28
+#define FILES_SIDEBAR 140
 #define TERMINAL_ROWS 26
 
 enum builtin_id { WINDOW_TERMINAL, WINDOW_FILES, WINDOW_ABOUT, WINDOW_SETTINGS };
@@ -99,6 +100,47 @@ static void draw_terminal(int x, int y, int w, int h)
     terminal_draw(&screen, x, y, w, h, input);
 }
 
+enum place { PLACE_HOME, PLACE_APPS, PLACE_SYSTEM, PLACE_DISK, PLACE_COUNT };
+
+static const char *const place_names[] = { "Home", "Applications", "System", "Disk" };
+static const char *const place_prefixes[] = { "", "bin/", "system/", "disk/" };
+static int files_place;
+static int files_scroll;
+
+static bool disk_present(void)
+{
+    struct flint_sysinfo info;
+    sysinfo(&info);
+    return info.disk_mounted;
+}
+
+static bool in_place(const char *name, int place)
+{
+    if (place != PLACE_HOME)
+        return !strncmp(name, place_prefixes[place], strlen(place_prefixes[place]));
+    for (int i = PLACE_APPS; i < PLACE_COUNT; i++)
+        if (!strncmp(name, place_prefixes[i], strlen(place_prefixes[i])))
+            return false;
+    return true;
+}
+
+static long place_entry(int wanted, char *name, size_t size)
+{
+    long length;
+    int found = 0;
+    for (int i = 0; (length = readdir(i, name, size)) >= 0; i++)
+        if (in_place(name, files_place) && found++ == wanted)
+            return length;
+    return -1;
+}
+
+static const char *shown_name(const char *name)
+{
+    if (files_place != PLACE_HOME)
+        return name + strlen(place_prefixes[files_place]);
+    return name;
+}
+
 static void draw_file_row(int x, int row_y, int w, int index, const char *name, long size)
 {
     if (index % 2)
@@ -106,40 +148,86 @@ static void draw_file_row(int x, int row_y, int w, int index, const char *name, 
     bool program = !strncmp(name, "bin/", 4);
     const struct icon *icon = program ? &icon_program : image_file(name) ? &icon_image : &icon_file;
     ui_icon(&screen, x + 14, row_y + 4, icon, 0);
-    ui_text(&screen, x + 44, row_y + 6, program ? name + 4 : name, &face_ui, 0x1d1d1f);
+    struct surface clip = ui_clip(&screen, x + 44, row_y, w - 140, FILE_ROW);
+    ui_text(&clip, 0, 6, shown_name(name), &face_ui, 0x1d1d1f);
     char size_text[24];
-    if (size >= 1024)
+    if (size >= 1024 * 1024)
+        format(size_text, sizeof(size_text), "%ld.%ld MB", size / 1048576, size % 1048576 * 10 / 1048576);
+    else if (size >= 1024)
         format(size_text, sizeof(size_text), "%ld KB", (size + 1023) / 1024);
     else
         format(size_text, sizeof(size_text), "%ld bytes", size);
     ui_text(&screen, x + w - 16 - ui_text_width(&face_ui, size_text), row_y + 6, size_text, &face_ui, 0x86868b);
 }
 
+static void draw_sidebar(int x, int y, int h)
+{
+    gfx_fill(&screen, x, y, FILES_SIDEBAR, h, 0xeeeef1);
+    gfx_fill(&screen, x + FILES_SIDEBAR - 1, y, 1, h, 0xdcdce0);
+    ui_text(&screen, x + 14, y + 10, "Places", &face_small, 0x86868b);
+    for (int i = 0; i < PLACE_COUNT; i++) {
+        int row_y = y + 32 + i * 30;
+        bool missing = i == PLACE_DISK && !disk_present();
+        if (i == files_place)
+            ui_round_rect(&screen, x + 8, row_y, FILES_SIDEBAR - 16, 26, 7, 0xd6d6dc);
+        ui_text(&screen, x + 18, row_y + 4, place_names[i], &face_ui, missing ? 0xa8a8ad : 0x1d1d1f);
+    }
+}
+
+static int files_rows(int h)
+{
+    return (h - FILE_HEADER) / FILE_ROW;
+}
+
 static void draw_files(int x, int y, int w, int h)
 {
     gfx_fill(&screen, x, y, w, h, 0xffffff);
+    draw_sidebar(x, y, h);
+    x += FILES_SIDEBAR;
+    w -= FILES_SIDEBAR;
     ui_text(&screen, x + 44, y + 9, "Name", &face_small, 0x86868b);
     ui_text(&screen, x + w - 16 - ui_text_width(&face_small, "Size"), y + 9, "Size", &face_small, 0x86868b);
     gfx_fill(&screen, x, y + FILE_HEADER - 1, w, 1, 0xe5e5ea);
     char name[FLINT_NAME_MAX];
     long size;
-    for (int i = 0; (size = readdir(i, name, sizeof(name))) >= 0; i++) {
-        int row_y = y + FILE_HEADER + i * FILE_ROW;
-        if (row_y + FILE_ROW > y + h)
-            break;
-        draw_file_row(x, row_y, w, i, name, size);
+    int rows = files_rows(h);
+    int row = 0;
+    for (; row < rows && (size = place_entry(files_scroll + row, name, sizeof(name))) >= 0; row++)
+        draw_file_row(x, y + FILE_HEADER + row * FILE_ROW, w, files_scroll + row, name, size);
+    if (!row && !files_scroll) {
+        const char *empty = files_place == PLACE_DISK && !disk_present() ? "No FLINT disk attached" : "Empty";
+        ui_text_center(&screen, x, y + h / 2 - 10, w, empty, &face_ui, 0x86868b);
     }
+}
+
+static void scroll_files(int wheel, int h)
+{
+    char name[FLINT_NAME_MAX];
+    int count = 0;
+    while (place_entry(count, name, sizeof(name)) >= 0)
+        count++;
+    int last = count - files_rows(h);
+    files_scroll += wheel * 3;
+    files_scroll = files_scroll > last ? last : files_scroll;
+    files_scroll = files_scroll < 0 ? 0 : files_scroll;
 }
 
 static void raise_window(struct window *window);
 
 static void click_files(int x, int y)
 {
-    (void)x;
+    if (x < FILES_SIDEBAR) {
+        int place = (y - 32) / 30;
+        if (y >= 32 && place < PLACE_COUNT) {
+            files_place = place;
+            files_scroll = 0;
+        }
+        return;
+    }
     if (y < FILE_HEADER)
         return;
     char name[FLINT_NAME_MAX];
-    if (readdir((y - FILE_HEADER) / FILE_ROW, name, sizeof(name)) < 0)
+    if (place_entry(files_scroll + (y - FILE_HEADER) / FILE_ROW, name, sizeof(name)) < 0)
         return;
     if (open_file(name) < 0)
         printf("files: cannot open %s\n", name);
@@ -229,7 +317,7 @@ static void init_windows(void)
     int term_h = terminal_pixel_height(TERMINAL_ROWS) + TITLE_HEIGHT;
     add_builtin(WINDOW_ABOUT, "About flint", (screen.width - 380) / 2, MENU_HEIGHT + 50, 380, 500, false,
                 draw_about, 0);
-    add_builtin(WINDOW_FILES, "Files", screen.width - 430, MENU_HEIGHT + 40, 390, 360, false, draw_files,
+    add_builtin(WINDOW_FILES, "Files", screen.width - 600, MENU_HEIGHT + 40, 560, 400, false, draw_files,
                 click_files);
     add_builtin(WINDOW_TERMINAL, "Terminal", 40, MENU_HEIGHT + 24, term_w, term_h, false, draw_terminal, 0);
     add_builtin(WINDOW_SETTINGS, "Settings", (screen.width - SETTINGS_WIDTH) / 2, MENU_HEIGHT + 30, SETTINGS_WIDTH,
@@ -1075,6 +1163,8 @@ static void handle_mouse(const struct flint_event *event)
         struct window *window = window_at_cursor();
         if (window && window->app)
             send_mouse(window, event->buttons, event->wheel);
+        else if (window == &windows[WINDOW_FILES])
+            scroll_files(event->wheel, window->h - TITLE_HEIGHT);
     }
     if (pressed)
         click_desktop(event->buttons);
