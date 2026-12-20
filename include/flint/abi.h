@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 
-#define FLINT_VERSION "0.6.0"
+#define FLINT_VERSION "0.7.0"
 
 enum flint_syscall {
     SYS_EXIT,
@@ -145,6 +145,8 @@ struct flint_proc_info {
     int32_t pid;
     int32_t state;
     char name[32];
+    int32_t cpu;
+    int32_t switches;
 };
 
 struct flint_sysinfo {
@@ -154,4 +156,5 @@ struct flint_sysinfo {
     uint32_t process_count;
     uint32_t file_count;
     uint32_t disk_mounted;
+    uint32_t cpu_count;
 };

@@ -27,13 +27,13 @@ into bitmaps at build time.
 | Area | Details |
 | --- | --- |
 | Boot | Limine protocol (BIOS and UEFI), 32-bit framebuffer, boot splash with the flint logo, serial log on COM1 |
-| CPU | GDT with TSS and a double-fault IST stack, IDT with 256 NASM stubs, remapped 8259 PIC, 1000 Hz PIT |
+| CPU | GDT with a TSS and double-fault IST stack per core, IDT with 256 NASM stubs, remapped 8259 PIC, 1000 Hz PIT, multi-core: up to 16 cores started through Limine, each with its own local APIC timer |
 | Memory | bitmap physical allocator built from the Limine memory map, 4-level paging with one address space per process, first-fit kernel heap |
 | Input | PS/2 keyboard and mouse with scroll wheel, and USB keyboards and mice through an xHCI driver, also behind USB 2 hubs (boot protocol, key repeat, hot-plug on the computer's own ports) |
 | Storage | SATA (AHCI), NVMe and USB sticks (bulk-only mass storage), MBR and GPT partition tables, a FAT32 driver that reads and writes long file names |
 | Hardware | PCI bus scan, ACPI tables for power off and reset, `lsdev` lists every PCI and USB device found |
 | Clock | CMOS real-time clock for the date, PIT for uptime, an entropy pool fed by RDRAND when present and by interrupt timing |
-| Processes | ELF64 loader, preemptive round-robin scheduler, ring 3 with per-process kernel stacks and saved FPU/SSE state, sleep, wait, exit, command-line arguments, faulting processes are killed without stopping the kernel |
+| Processes | ELF64 loader, preemptive round-robin scheduler that runs programs on every core at once (`ps` shows each process's core), ring 3 with per-process kernel stacks and saved FPU/SSE state, sleep, wait, exit, command-line arguments, faulting processes are killed without stopping the kernel |
 | Syscalls | `int 0x80`: files, processes, clock, randomness, memory, framebuffer, input, console, system info, DNS, TCP and app windows |
 | Filesystem | in-memory filesystem loaded from a USTAR initrd, plus `disk/` for files on a FAT32 volume labeled FLINT: they load at boot and are written back when a program closes them |
 | Sound | Intel High Definition Audio controllers (the codec path is set up from its widget graph), 44.1 kHz stereo 16-bit output, and a Music app that plays WAV files |
@@ -70,7 +70,7 @@ make run-uefi
 On Windows with QEMU installed and the ISO built through WSL:
 
 ```powershell
-& "C:\Program Files\qemu\qemu-system-x86_64.exe" -M q35 -cpu max -m 1G -nic user,model=e1000 -cdrom flint.iso -display gtk,zoom-to-fit=on
+& "C:\Program Files\qemu\qemu-system-x86_64.exe" -M q35 -cpu max -smp 4 -m 1G -nic user,model=e1000 -cdrom flint.iso -display gtk,zoom-to-fit=on
 ```
 
 `zoom-to-fit=on` scales the screen to the QEMU window so nothing is cut off. Click inside the QEMU window to give the mouse to flint. Ctrl+Alt+G gives it back.
@@ -254,7 +254,9 @@ full speed), and machines with more than one xHCI controller.
 - Without RDRAND, TLS randomness comes from interrupt timing only, which is weaker. Start
   QEMU with `-cpu max` to give flint RDRAND.
 - Network cards, USB controllers and disks are polled instead of using their own interrupts.
-- One CPU core only.
+- Programs run on all cores in parallel, but the kernel itself runs one core at a time behind a
+  single lock, so heavy system-call traffic does not scale yet. Device interrupts all go to the
+  first core.
 - In headless QEMU runs the very first PS/2 mouse packet after boot is dropped. Later
   movement is exact.
 

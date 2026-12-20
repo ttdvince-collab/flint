@@ -79,8 +79,20 @@ size_t console_read(char *buffer, size_t length, uint64_t *position);
 void kprintf(const char *fmt, ...);
 __attribute__((noreturn)) void panic(const char *fmt, ...);
 
+#define MAX_CPUS 16
+#define CORE_TIMER_VECTOR 0x40
+#define SPURIOUS_VECTOR 0xff
+
 void gdt_init(void);
+void gdt_load(int cpu);
+void idt_load(void);
+void fpu_enable(void);
 void fpu_init(void);
+int cpu_index(void);
+int cpu_count(void);
+void lapic_eoi(void);
+void smp_start(void);
+void proc_cpu_start(int cpu);
 void fpu_initial_state(uint8_t *state);
 void tss_set_kernel_stack(uint64_t top);
 void idt_init(void);
@@ -169,6 +181,8 @@ struct process {
     uint64_t wake_tick;
     int wait_pid;
     uint64_t heap_end;
+    int last_cpu;
+    int switches;
     struct open_file files[MAX_FILES];
 };
 

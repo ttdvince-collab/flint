@@ -38,7 +38,8 @@ int main(void)
     format(lines[6], 96, ACCENT "files" RESET "      %u in ramfs", info.file_count);
     format(lines[7], 96, ACCENT "shell" RESET "      flint terminal");
     format(lines[8], 96, ACCENT "resolution" RESET " %ux%u", screen.width, screen.height);
-    format(lines[9], 96, ACCENT "cpu" RESET "        %s", cpu);
+    format(lines[9], 96, ACCENT "cpu" RESET "        %s (%u %s)", cpu, info.cpu_count,
+           info.cpu_count == 1 ? "core" : "cores");
     format(lines[10], 96, ACCENT "memory" RESET "     %lu MiB / %lu MiB", info.memory_used >> 20, info.memory_total >> 20);
     struct flint_net_info net;
     char ip[16];

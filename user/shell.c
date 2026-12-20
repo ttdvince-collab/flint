@@ -105,9 +105,10 @@ static void command_ps(int argc, char **argv)
     (void)argv;
     struct flint_proc_info list[32];
     int count = proc_list(list, 32);
-    puts("  pid  state     name");
+    puts("  pid  state     core  switches  name");
     for (int i = 0; i < count; i++)
-        printf("  %-4d %-9s %s\n", list[i].pid, state_names[list[i].state], list[i].name);
+        printf("  %-4d %-9s %-5d %-9d %s\n", list[i].pid, state_names[list[i].state], list[i].cpu, list[i].switches,
+               list[i].name);
 }
 
 static void command_echo(int argc, char **argv)

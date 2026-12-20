@@ -108,6 +108,7 @@ void kmain(void)
     if (pid < 0)
         panic("could not start bin/desktop");
     kprintf("proc: started desktop as pid %d\n", pid);
+    smp_start();
     for (;;)
         __asm__ volatile("sti; hlt");
 }

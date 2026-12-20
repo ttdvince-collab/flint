@@ -6,21 +6,41 @@
 #define USER_STACK_SIZE (256 * 1024)
 
 static struct process table[MAX_PROCESSES];
-static struct process *current;
+static struct process idle[MAX_CPUS];
+static struct process *running[MAX_CPUS];
 static int next_pid = 1;
+
+#define current (running[cpu_index()])
 
 void proc_init(void)
 {
-    current = &table[0];
-    current->pid = 0;
-    current->state = PROC_RUNNING;
-    current->space = read_cr3() & 0x000ffffffffff000ULL;
-    str_copy(current->name, "idle", sizeof(current->name));
+    running[0] = &table[0];
+    table[0].pid = 0;
+    table[0].state = PROC_RUNNING;
+    table[0].space = read_cr3() & 0x000ffffffffff000ULL;
+    str_copy(table[0].name, "idle", sizeof(table[0].name));
+}
+
+void proc_cpu_start(int cpu)
+{
+    idle[cpu].pid = 0;
+    idle[cpu].state = PROC_RUNNING;
+    idle[cpu].space = table[0].space;
+    str_copy(idle[cpu].name, "idle", sizeof(idle[cpu].name));
+    running[cpu] = &idle[cpu];
 }
 
 struct process *proc_current(void)
 {
     return current;
+}
+
+static bool on_some_cpu(const struct process *process)
+{
+    for (int cpu = 0; cpu < MAX_CPUS; cpu++)
+        if (running[cpu] == process)
+            return true;
+    return false;
 }
 
 static struct process *free_slot(void)
@@ -91,36 +111,42 @@ int proc_spawn(const char *path, const char *args)
 static void reap(void)
 {
     for (int i = 1; i < MAX_PROCESSES; i++)
-        if (table[i].state == PROC_DEAD && &table[i] != current)
+        if (table[i].state == PROC_DEAD && !on_some_cpu(&table[i]))
             release(&table[i]);
 }
 
-static struct process *pick_next(void)
+static struct process *pick_next(int cpu, struct process *previous)
 {
-    int start = (int)(current - table);
+    int start = previous >= table && previous < table + MAX_PROCESSES ? (int)(previous - table) : 0;
     for (int offset = 1; offset <= MAX_PROCESSES; offset++) {
         struct process *candidate = &table[(start + offset) % MAX_PROCESSES];
-        if (candidate != &table[0] && (candidate->state == PROC_READY || candidate->state == PROC_RUNNING))
+        if (candidate != &table[0] && candidate->state == PROC_READY)
             return candidate;
     }
-    return &table[0];
+    return cpu == 0 ? &table[0] : &idle[cpu];
 }
 
 struct interrupt_frame *proc_schedule(struct interrupt_frame *frame)
 {
-    current->frame = frame;
-    __asm__ volatile("fxsave %0" : "=m"(current->fpu) : : "memory");
-    if (current->state == PROC_RUNNING)
-        current->state = PROC_READY;
+    int cpu = cpu_index();
+    struct process *previous = running[cpu];
+    previous->frame = frame;
+    __asm__ volatile("fxsave %0" : "=m"(previous->fpu) : : "memory");
+    if (previous->state == PROC_RUNNING)
+        previous->state = PROC_READY;
     reap();
-    current = pick_next();
-    current->state = PROC_RUNNING;
-    __asm__ volatile("fxrstor %0" : : "m"(current->fpu) : "memory");
-    if (current->kernel_stack)
-        tss_set_kernel_stack((uint64_t)(current->kernel_stack + KERNEL_STACK_SIZE));
-    if ((read_cr3() & 0x000ffffffffff000ULL) != current->space)
-        write_cr3(current->space);
-    return current->frame;
+    struct process *next = pick_next(cpu, previous);
+    next->state = PROC_RUNNING;
+    if (next != previous)
+        next->switches++;
+    next->last_cpu = cpu;
+    running[cpu] = next;
+    __asm__ volatile("fxrstor %0" : : "m"(next->fpu) : "memory");
+    if (next->kernel_stack)
+        tss_set_kernel_stack((uint64_t)(next->kernel_stack + KERNEL_STACK_SIZE));
+    if ((read_cr3() & 0x000ffffffffff000ULL) != next->space)
+        write_cr3(next->space);
+    return next->frame;
 }
 
 void proc_exit(int code)
@@ -174,6 +200,8 @@ int proc_list(struct flint_proc_info *out, int max)
         out[count].pid = table[i].pid;
         out[count].state = table[i].state;
         str_copy(out[count].name, table[i].name, sizeof(out[count].name));
+        out[count].cpu = table[i].last_cpu;
+        out[count].switches = table[i].switches;
         count++;
     }
     return count;

@@ -27,11 +27,12 @@ struct __attribute__((packed)) idt_gate {
 
 extern const uint64_t isr_stub_table[256];
 
-static uint64_t gdt[7];
-static struct tss tss;
+static uint64_t gdt[5 + 2 * MAX_CPUS];
+static struct tss tss[MAX_CPUS];
 static struct idt_gate idt[256];
-static uint8_t double_fault_stack[16384] __attribute__((aligned(16)));
+static uint8_t double_fault_stacks[MAX_CPUS][8192] __attribute__((aligned(16)));
 static volatile uint64_t ticks;
+static volatile int kernel_lock;
 
 static const char *const exception_names[32] = {
     "divide error", "debug", "nmi", "breakpoint", "overflow", "bound range", "invalid opcode",
@@ -42,17 +43,24 @@ static const char *const exception_names[32] = {
 
 void gdt_init(void)
 {
-    uint64_t base = (uint64_t)&tss;
-    uint64_t limit = sizeof(tss) - 1;
     gdt[1] = 0x00af9a000000ffff;
     gdt[2] = 0x00cf92000000ffff;
     gdt[3] = 0x00cff2000000ffff;
     gdt[4] = 0x00affa000000ffff;
-    gdt[5] = (limit & 0xffff) | ((base & 0xffffff) << 16) | (0x89ULL << 40) | (((limit >> 16) & 0xf) << 48) |
-             (((base >> 24) & 0xff) << 56);
-    gdt[6] = base >> 32;
-    tss.iopb = sizeof(tss);
-    tss.ist[0] = (uint64_t)(double_fault_stack + sizeof(double_fault_stack));
+    for (int cpu = 0; cpu < MAX_CPUS; cpu++) {
+        uint64_t base = (uint64_t)&tss[cpu];
+        uint64_t limit = sizeof(tss[cpu]) - 1;
+        gdt[5 + cpu * 2] = (limit & 0xffff) | ((base & 0xffffff) << 16) | (0x89ULL << 40) |
+                           (((limit >> 16) & 0xf) << 48) | (((base >> 24) & 0xff) << 56);
+        gdt[6 + cpu * 2] = base >> 32;
+        tss[cpu].iopb = sizeof(tss[cpu]);
+        tss[cpu].ist[0] = (uint64_t)(double_fault_stacks[cpu] + sizeof(double_fault_stacks[cpu]));
+    }
+    gdt_load(0);
+}
+
+void gdt_load(int cpu)
+{
     struct descriptor_pointer pointer = { sizeof(gdt) - 1, (uint64_t)gdt };
     __asm__ volatile("lgdt %0\n"
                      "pushq %1\n"
@@ -68,12 +76,12 @@ void gdt_init(void)
                      :
                      : "m"(pointer), "i"(KERNEL_CODE), "r"(KERNEL_DATA)
                      : "rax", "memory");
-    __asm__ volatile("ltr %w0" : : "r"(TSS_SELECTOR));
+    __asm__ volatile("ltr %w0" : : "r"(TSS_SELECTOR + cpu * 16));
 }
 
 static uint8_t fpu_template[FPU_STATE_SIZE] __attribute__((aligned(16)));
 
-void fpu_init(void)
+void fpu_enable(void)
 {
     uint64_t cr0, cr4;
     __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
@@ -83,7 +91,13 @@ void fpu_init(void)
     cr4 |= (1ULL << 9) | (1ULL << 10);
     __asm__ volatile("mov %0, %%cr4" : : "r"(cr4));
     uint32_t mxcsr = 0x1f80;
-    __asm__ volatile("fninit; ldmxcsr %0; fxsave %1" : : "m"(mxcsr), "m"(fpu_template) : "memory");
+    __asm__ volatile("fninit; ldmxcsr %0" : : "m"(mxcsr) : "memory");
+}
+
+void fpu_init(void)
+{
+    fpu_enable();
+    __asm__ volatile("fxsave %0" : "=m"(fpu_template) : : "memory");
 }
 
 void fpu_initial_state(uint8_t *state)
@@ -93,7 +107,7 @@ void fpu_initial_state(uint8_t *state)
 
 void tss_set_kernel_stack(uint64_t top)
 {
-    tss.rsp[0] = top;
+    tss[cpu_index()].rsp[0] = top;
 }
 
 static void idt_set(int vector, uint64_t handler, uint8_t type, uint8_t ist)
@@ -113,8 +127,25 @@ void idt_init(void)
     for (int vector = 0; vector < 256; vector++)
         idt_set(vector, isr_stub_table[vector], 0x8e, vector == 8 ? 1 : 0);
     idt_set(0x80, isr_stub_table[0x80], 0xee, 0);
+    idt_load();
+}
+
+void idt_load(void)
+{
     struct descriptor_pointer pointer = { sizeof(idt) - 1, (uint64_t)idt };
     __asm__ volatile("lidt %0" : : "m"(pointer));
+}
+
+static void lock_kernel(void)
+{
+    while (__atomic_exchange_n(&kernel_lock, 1, __ATOMIC_ACQUIRE))
+        while (__atomic_load_n(&kernel_lock, __ATOMIC_RELAXED))
+            __asm__ volatile("pause");
+}
+
+static void unlock_kernel(void)
+{
+    __atomic_store_n(&kernel_lock, 0, __ATOMIC_RELEASE);
 }
 
 void pic_init(void)
@@ -169,9 +200,14 @@ static struct interrupt_frame *handle_exception(struct interrupt_frame *frame)
     panic("%s at %p error %x cr2 %p", name, (void *)frame->rip, (unsigned)frame->error_code, (void *)read_cr2());
 }
 
-struct interrupt_frame *interrupt_dispatch(struct interrupt_frame *frame)
+static struct interrupt_frame *dispatch(struct interrupt_frame *frame)
 {
     switch (frame->vector) {
+    case CORE_TIMER_VECTOR:
+        lapic_eoi();
+        return proc_schedule(frame);
+    case SPURIOUS_VECTOR:
+        return frame;
     case 0 ... 31:
         return handle_exception(frame);
     case 32:
@@ -201,4 +237,12 @@ struct interrupt_frame *interrupt_dispatch(struct interrupt_frame *frame)
             pic_eoi((int)frame->vector - 32);
         return frame;
     }
+}
+
+struct interrupt_frame *interrupt_dispatch(struct interrupt_frame *frame)
+{
+    lock_kernel();
+    struct interrupt_frame *next = dispatch(frame);
+    unlock_kernel();
+    return next;
 }

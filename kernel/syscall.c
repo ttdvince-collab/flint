@@ -228,6 +228,7 @@ static int64_t sys_sysinfo(uint64_t address)
         .process_count = (uint32_t)proc_count(),
         .file_count = (uint32_t)fs_count(),
         .disk_mounted = fat_owns("disk/"),
+        .cpu_count = (uint32_t)cpu_count(),
     };
     return 0;
 }
