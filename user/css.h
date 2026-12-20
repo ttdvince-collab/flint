@@ -29,10 +29,15 @@ enum css_property {
     PROP_CENTERED,
     PROP_BORDER_BOTTOM,
     PROP_LIST_STYLE,
+    PROP_HEIGHT,
+    PROP_FLEX_COLUMN,
+    PROP_JUSTIFY,
+    PROP_GAP,
+    PROP_BLEND,
     PROP_COUNT
 };
 
-enum css_display { DISPLAY_NONE, DISPLAY_BLOCK, DISPLAY_INLINE };
+enum css_display { DISPLAY_NONE, DISPLAY_BLOCK, DISPLAY_INLINE, DISPLAY_FLEX, DISPLAY_GRID };
 enum css_align { ALIGN_LEFT, ALIGN_CENTER, ALIGN_RIGHT };
 
 struct css_compound {
@@ -91,4 +96,6 @@ void css_style_clear(struct css_style *style);
 void css_match(const struct css *css, const struct css_element *chain, int depth, struct css_style *style);
 void css_inline(const char *text, struct css_style *style);
 int css_color(const char *text);
+void css_variables_reset(void);
+void css_set_viewport(int width);
 void css_clear(struct css *css);

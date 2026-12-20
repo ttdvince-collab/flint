@@ -17,7 +17,8 @@ memory management, the network stack and the desktop are flint's own code. Linux
 the build machine that runs the compiler, the way a workshop is not part of the table built
 in it. A few outside projects end up inside the image, all fetched by `make` and none of them
 a kernel: the Limine bootloader, the BearSSL library that the browser uses for TLS, stb_image
-for PNG, JPEG, GIF and BMP, and nanosvg for SVG. The Inter and JetBrains Mono fonts are turned
+for PNG, JPEG, GIF and BMP, nanosvg for SVG and libwebp's decoder for WebP. The app icons
+are Microsoft's Fluent Emoji (see Credits). The Inter and JetBrains Mono fonts are turned
 into bitmaps at build time.
 
 ## What it does
@@ -35,8 +36,8 @@ into bitmaps at build time.
 | Syscalls | `int 0x80`: files, processes, clock, randomness, memory, framebuffer, input, console, system info, DNS, TCP and app windows |
 | Filesystem | in-memory filesystem loaded from a USTAR initrd, plus `disk/` for files on a FAT32 volume labeled FLINT: they load at boot and are written back when a program closes them |
 | Network | Intel e1000 and e1000e family (82540 through I219), Realtek RTL8111/8168/8169, Ethernet, ARP, IPv4, UDP, DHCP client, DNS resolver, TCP client with retransmission |
-| Web | HTTP/1.1 and HTTPS (TLS 1.2 through BearSSL, certificates checked against the Mozilla roots), kept-alive connections, gzip, redirects, chunked transfers, GET and POST forms, an HTML layout engine with proportional fonts, links, headings, lists, code, tables, PNG/JPEG/GIF/BMP/SVG images, and a CSS engine that applies a site's colors, backgrounds, font sizes and weights, alignment, margins, padding, centered page widths, borders, inline menus and hidden elements |
-| Desktop | userspace compositor with anti-aliased Inter and JetBrains Mono text, rounded windows with soft shadows, close, minimize and zoom buttons, a translucent menu bar with the date, network address and an account menu, a dock with app icons, a terminal with ANSI colors and UTF-8, Files, Settings and About. Nothing opens by itself at startup, and moving the mouse only redraws the cursor |
+| Web | HTTP/1.1 and HTTPS (TLS 1.2 through BearSSL, certificates checked against the Mozilla roots), kept-alive connections, gzip, redirects, chunked transfers, GET and POST forms, an HTML layout engine with proportional fonts, links, headings, lists, code, tables, PNG/JPEG/GIF/BMP/SVG/WebP images including inline SVG, and a CSS engine with variables, `clamp()`, `vw` units, colors, gradients, font sizes and weights, alignment, margins, padding, centered page widths, borders, flex rows, simple grids and hidden elements |
+| Desktop | userspace compositor with anti-aliased Inter and JetBrains Mono text, rounded windows with soft shadows, close, minimize and zoom buttons, a translucent menu bar with the date, network address and an account menu, a magnifying dock with Fluent Emoji icons and launch bounce, wobbly windows that bend while you drag them, a terminal with ANSI colors and UTF-8, Files, Notes (a text editor), Preview (an image viewer), Settings and About. Nothing opens by itself at startup, and moving the mouse only redraws the cursor |
 | Accounts | first-run setup and a login screen, passwords stored as salted SHA-256 (2000 rounds), several accounts, account photos from any picture in your files, renaming, changing passwords, lock screen and log out |
 | Settings | account, users and wallpaper pages; the wallpaper can be the star photo, a gradient or any picture in your files |
 | Programs | `browser` (a windowed web browser), `web` (fetch a page into the terminal), `fetch` (system info next to an ASCII flint logo), `hello`, `crash` |
@@ -51,7 +52,8 @@ make
 ```
 
 The first `make` downloads the Limine v9 binary release into `limine/`, BearSSL v0.6 into
-`bearssl/`, and pinned versions of stb_image into `stb/` and nanosvg into `nanosvg/`. It builds
+`bearssl/`, pinned versions of stb_image into `stb/`, nanosvg into `nanosvg/` and libwebp
+into `libwebp/`, and the Fluent Emoji icons into `icons/`. It builds
 BearSSL for flint, bakes the fonts and icons, and turns the system's CA bundle into the browser's
 list of trusted root certificates. The result is
 `flint.iso`, a hybrid image that boots from CD or USB on BIOS and UEFI machines.
@@ -66,10 +68,10 @@ make run-uefi
 On Windows with QEMU installed and the ISO built through WSL:
 
 ```powershell
-& "C:\Program Files\qemu\qemu-system-x86_64.exe" -M q35 -m 512M -nic user,model=e1000 -cdrom flint.iso -serial stdio
+& "C:\Program Files\qemu\qemu-system-x86_64.exe" -M q35 -cpu max -m 1G -nic user,model=e1000 -cdrom flint.iso -display gtk,zoom-to-fit=on
 ```
 
-Click inside the QEMU window to give the mouse to flint. Ctrl+Alt+G gives it back.
+`zoom-to-fit=on` scales the screen to the QEMU window so nothing is cut off. Click inside the QEMU window to give the mouse to flint. Ctrl+Alt+G gives it back.
 
 To keep files between runs, give QEMU a disk with a FAT32 volume labeled `FLINT`, and add
 `-boot d` so it still starts from the CD:
@@ -97,6 +99,7 @@ lsdev                list the PCI and USB devices flint found
 reboot, shutdown     restart or power off the machine
 ls, cat, write, cp, rm   work with files, for example: cp bin/fetch disk/fetch
 ps                   list processes
+open readme.txt      open a file in Notes, a picture in Preview, or run a program
 hello                run a background program that prints every half second
 crash                run a program that faults, to see the kernel survive it
 ```
@@ -105,10 +108,12 @@ On first boot flint asks you to create an account. With a FLINT disk the account
 flint shows a login screen on the next boot. Click your name in the menu bar for Settings, Lock
 Screen, Log Out, Restart and Shut Down.
 
-Click a file in the Files window to open it, or a program to run it. Drag windows by their
+Click a file in the Files window to open it: text opens in Notes, pictures in Preview, and
+programs run. Notes saves with the Save button; save into `disk/` to keep the file. Drag windows by their
 title bars. The red button closes a window, the yellow one hides it, and the green one makes a
-built-in window fill the screen. The dock at the bottom opens Files, Terminal, the browser and
-About flint, and shows a dot under the ones that are open.
+built-in window fill the screen. The dock at the bottom opens Files, Terminal, the browser,
+Notes, Settings and About flint. Icons grow under the mouse, bounce when they launch, and get a
+dot under the ones that are open.
 
 In the browser, the toolbar has back, forward, reload and home buttons. Click the address bar
 or press `/` to type an address, and press Enter.
@@ -185,9 +190,8 @@ full speed), and machines with more than one xHCI controller.
   engine plus a full document model, events and layout that scripts can change, which is the
   size of a browser engine like WebKit. Pages that build themselves with JavaScript show
   little. CSS covers colors, sizes, spacing, backgrounds and centering, but not flexbox, grid,
-  floats, absolute positioning or web fonts, so pages laid out with those come out as one
-  column. WebP images are not shown, but flint does not ask for them, so most sites send PNG or
-  JPEG instead.
+  floats, absolute positioning, full flexbox and grid sizing or web fonts. Flex rows and grids
+  are laid out simply, so complex layouts come out close to, but not exactly like, Chrome.
 - Accounts protect the desktop with a password, but every program can still read every file:
   flint has no file permissions yet. Without a FLINT disk, accounts last until shutdown.
 - Devices plugged into a hub after boot are not noticed until the hub itself is replugged.
@@ -205,6 +209,17 @@ full speed), and machines with more than one xHCI controller.
 - One CPU core only.
 - In headless QEMU runs the very first PS/2 mouse packet after boot is dropped. Later
   movement is exact.
+
+## Credits
+
+- App icons: [Fluent Emoji](https://github.com/microsoft/fluentui-emoji) 3D set, copyright
+  Microsoft Corporation, MIT license.
+- [Limine](https://github.com/limine-bootloader/limine) bootloader, BSD 2-clause.
+- [BearSSL](https://bearssl.org), MIT.
+- [stb_image](https://github.com/nothings/stb), public domain.
+- [nanosvg](https://github.com/memononen/nanosvg), zlib.
+- [libwebp](https://chromium.googlesource.com/webm/libwebp), BSD 3-clause, copyright Google.
+- [Inter](https://rsms.me/inter/) and [JetBrains Mono](https://www.jetbrains.com/lp/mono/) fonts, SIL Open Font License.
 
 ## License
 

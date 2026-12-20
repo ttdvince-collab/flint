@@ -11,6 +11,16 @@ struct file {
     long position;
 };
 
+void *calloc(size_t count, size_t size)
+{
+    if (size && count > (size_t)-1 / size)
+        return 0;
+    void *memory = malloc(count * size);
+    if (memory)
+        memset(memory, 0, count * size);
+    return memory;
+}
+
 char *strchr(const char *text, int c)
 {
     for (;; text++) {

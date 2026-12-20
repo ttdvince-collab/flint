@@ -23,8 +23,6 @@ void desktop_redraw(void);
 void desktop_after_login(void);
 void desktop_close_apps(void);
 
-bool picture_load(const char *path, struct picture *picture, int max_width);
-bool image_file(const char *name);
 
 void wallpaper_init(void);
 void wallpaper_apply(const char *path);

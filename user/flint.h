@@ -40,6 +40,8 @@ void sysinfo(struct flint_sysinfo *info);
 int device_list(char (*names)[FLINT_DEVICE_NAME], int max);
 void power(enum flint_power action);
 void cpu_name(char *name, size_t size);
+bool image_file(const char *name);
+int open_file(const char *path);
 
 void net_info(struct flint_net_info *info);
 int dns_resolve(const char *name, uint32_t *ip);

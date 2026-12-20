@@ -16,6 +16,7 @@ FACES = [
     ("face_h2", INTER + "InterDisplay-SemiBold.otf", 21),
     ("face_h3", INTER + "Inter-SemiBold.otf", 17),
     ("face_large", INTER + "InterDisplay-SemiBold.otf", 24),
+    ("face_display", INTER + "InterDisplay-Bold.otf", 44),
     ("face_text17", INTER + "Inter-Regular.otf", 17),
     ("face_text21", INTER + "Inter-Regular.otf", 21),
     ("face_mono", MONO + "JetBrainsMono-Regular.ttf", 13),
@@ -40,12 +41,13 @@ def c_bytes(values):
 
 
 def emit_face(out, name, path, size):
+    ranges = RANGES if size < 40 else [(0x20, 0x7E), (0xA0, 0x17F), (0x2010, 0x2027), (0xFFFD, 0xFFFD)]
     font = ImageFont.truetype(path, size)
     cmap = TTFont(path).getBestCmap()
     ascent, descent = font.getmetrics()
     glyphs = []
     alpha = bytearray()
-    for first, last in RANGES:
+    for first, last in ranges:
         for code in range(first, last + 1):
             if code not in cmap:
                 continue
@@ -135,57 +137,6 @@ def gradient_square(size, top, bottom, radius=0.23):
     return image
 
 
-def with_shadow(image, size, pad):
-    total = size + pad * 2
-    s = total * SCALE
-    base = Image.new("RGBA", (s, s), (0, 0, 0, 0))
-    alpha = image.split()[3]
-    shadow = Image.new("RGBA", image.size, (0, 0, 0, 90))
-    shadow.putalpha(alpha.point(lambda a: a * 90 // 255))
-    base.paste(shadow, (pad * SCALE, pad * SCALE + SCALE * 2), shadow)
-    base = base.filter(ImageFilter.GaussianBlur(SCALE * 2))
-    base.alpha_composite(image, (pad * SCALE, pad * SCALE))
-    return base.resize((total, total), Image.LANCZOS)
-
-
-def app_browser(size):
-    image = gradient_square(size, (96, 165, 250), (29, 78, 216))
-    d = ImageDraw.Draw(image)
-    s = size * SCALE
-    w = round(s * 0.045)
-    c = s / 2
-    r = s * 0.3
-    d.ellipse([c - r, c - r, c + r, c + r], outline=(255, 255, 255, 255), width=w)
-    d.ellipse([c - r * 0.45, c - r, c + r * 0.45, c + r], outline=(255, 255, 255, 255), width=w)
-    d.line([(c - r, c), (c + r, c)], fill=(255, 255, 255, 255), width=w)
-    d.line([(c, c - r), (c, c + r)], fill=(255, 255, 255, 255), width=w)
-    for y in (c - r * 0.5, c + r * 0.5):
-        half = math.sqrt(r * r - (y - c) ** 2)
-        d.line([(c - half, y), (c + half, y)], fill=(255, 255, 255, 255), width=w)
-    return image
-
-
-def app_terminal(size):
-    image = gradient_square(size, (75, 85, 99), (17, 24, 39))
-    d = ImageDraw.Draw(image)
-    s = size * SCALE
-    w = round(s * 0.07)
-    green = (134, 239, 172, 255)
-    d.line([(s * 0.24, s * 0.32), (s * 0.42, s * 0.47), (s * 0.24, s * 0.62)], fill=green, width=w, joint="curve")
-    d.line([(s * 0.48, s * 0.66), (s * 0.74, s * 0.66)], fill=green, width=w)
-    return image
-
-
-def app_files(size):
-    image = gradient_square(size, (224, 242, 254), (186, 230, 253))
-    d = ImageDraw.Draw(image)
-    s = size * SCALE
-    d.rounded_rectangle([s * 0.16, s * 0.26, s * 0.5, s * 0.42], radius=s * 0.05, fill=(37, 99, 235, 255))
-    d.rounded_rectangle([s * 0.16, s * 0.32, s * 0.84, s * 0.76], radius=s * 0.06, fill=(59, 130, 246, 255))
-    d.rounded_rectangle([s * 0.16, s * 0.4, s * 0.84, s * 0.76], radius=s * 0.06, fill=(96, 165, 250, 255))
-    return image
-
-
 def app_about(size, logo_path):
     image = gradient_square(size, (255, 255, 255), (229, 231, 235))
     s = size * SCALE
@@ -208,49 +159,6 @@ def company_mark(path, size):
     return image.convert("RGBA")
 
 
-def app_settings(size):
-    image = gradient_square(size, (209, 213, 219), (107, 114, 128))
-    d = ImageDraw.Draw(image)
-    s = size * SCALE
-    c = s / 2
-    outer = s * 0.33
-    tooth = s * 0.09
-    for i in range(8):
-        angle = math.radians(i * 45)
-        x = c + math.cos(angle) * outer
-        y = c + math.sin(angle) * outer
-        d.ellipse([x - tooth, y - tooth, x + tooth, y + tooth], fill=(243, 244, 246, 255))
-    r = s * 0.3
-    d.ellipse([c - r, c - r, c + r, c + r], fill=(243, 244, 246, 255))
-    r = s * 0.12
-    d.ellipse([c - r, c - r, c + r, c + r], fill=(107, 114, 128, 255))
-    return image
-
-
-def file_icon(size):
-    image = canvas(size)
-    d = ImageDraw.Draw(image)
-    s = size * SCALE
-    fold = s * 0.28
-    outline = (156, 163, 175, 255)
-    d.polygon([(s * 0.2, s * 0.08), (s * 0.8 - fold, s * 0.08), (s * 0.8, s * 0.08 + fold), (s * 0.8, s * 0.92),
-               (s * 0.2, s * 0.92)], fill=(255, 255, 255, 255), outline=outline, width=SCALE)
-    d.line([(s * 0.8 - fold, s * 0.08), (s * 0.8 - fold, s * 0.08 + fold), (s * 0.8, s * 0.08 + fold)],
-           fill=outline, width=SCALE)
-    for y in (0.5, 0.62, 0.74):
-        d.line([(s * 0.3, s * y), (s * 0.7, s * y)], fill=(209, 213, 219, 255), width=SCALE)
-    return image
-
-
-def program_icon(size):
-    image = gradient_square(size, (167, 139, 250), (109, 40, 217), 0.25)
-    d = ImageDraw.Draw(image)
-    s = size * SCALE
-    d.polygon([(s * 0.5, s * 0.2), (s * 0.8, s * 0.5), (s * 0.5, s * 0.8), (s * 0.2, s * 0.5)],
-              fill=(255, 255, 255, 230))
-    return image
-
-
 def cursor_image():
     w, h = 18, 26
     s = SCALE
@@ -268,6 +176,11 @@ def cursor_image():
     return image.resize((w, h), Image.LANCZOS)
 
 
+def fluent(icons_dir, name, size):
+    image = Image.open(f"{icons_dir}/{name}_3d.png").convert("RGBa")
+    return image.resize((size, size), Image.LANCZOS).convert("RGBA")
+
+
 def emit_icon(out, name, image):
     if image.mode == "L":
         data, channels = image.tobytes(), 1
@@ -278,7 +191,7 @@ def emit_icon(out, name, image):
 
 
 def main():
-    logo_path, company_path, output_path = sys.argv[1:4]
+    logo_path, company_path, icons_dir, output_path = sys.argv[1:5]
     out = ['#include "ui.h"', ""]
     for name, path, size in FACES:
         emit_face(out, name, path, size)
@@ -288,20 +201,23 @@ def main():
     emit_icon(out, "icon_home", stroke_icon(17, home_icon))
     emit_icon(out, "icon_lock", stroke_icon(11, lock_icon))
     emit_icon(out, "icon_plus", stroke_icon(14, plus_icon))
-    dock = 54
-    emit_icon(out, "app_browser", with_shadow(app_browser(dock), dock, 6))
-    emit_icon(out, "app_terminal", with_shadow(app_terminal(dock), dock, 6))
-    emit_icon(out, "app_files", with_shadow(app_files(dock), dock, 6))
-    emit_icon(out, "app_about", with_shadow(app_about(dock, logo_path), dock, 6))
+    dock = 96
+    emit_icon(out, "dock_files", fluent(icons_dir, "file_folder", dock))
+    emit_icon(out, "dock_terminal", fluent(icons_dir, "desktop_computer", dock))
+    emit_icon(out, "dock_browser", fluent(icons_dir, "globe_with_meridians", dock))
+    emit_icon(out, "dock_settings", fluent(icons_dir, "gear", dock))
+    emit_icon(out, "dock_notes", fluent(icons_dir, "memo", dock))
+    emit_icon(out, "dock_preview", fluent(icons_dir, "framed_picture", dock))
+    emit_icon(out, "dock_about", finish(app_about(dock, logo_path), dock))
     emit_icon(out, "app_about_large", finish(app_about(96, logo_path), 96))
-    emit_icon(out, "icon_file", finish(file_icon(20), 20))
-    emit_icon(out, "icon_program", finish(program_icon(20), 20))
+    emit_icon(out, "icon_file", fluent(icons_dir, "page_facing_up", 20))
+    emit_icon(out, "icon_image", fluent(icons_dir, "framed_picture", 20))
+    emit_icon(out, "icon_program", fluent(icons_dir, "package", 20))
+    emit_icon(out, "icon_save", fluent(icons_dir, "floppy_disk", 22))
     emit_icon(out, "icon_menu_logo", finish(app_about(18, logo_path), 18))
     emit_icon(out, "cursor_arrow", cursor_image())
     emit_icon(out, "vinbid_small", company_mark(company_path, 22))
     emit_icon(out, "vinbid_large", company_mark(company_path, 40))
-    emit_icon(out, "app_settings", with_shadow(app_settings(dock), dock, 6))
-    emit_icon(out, "icon_settings_small", finish(app_settings(18), 18))
     with open(output_path, "w") as handle:
         handle.write("\n".join(out) + "\n")
 

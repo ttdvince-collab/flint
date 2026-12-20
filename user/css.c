@@ -1,6 +1,17 @@
 #include "css.h"
 
 #define COMPACT_MAX 4096
+#define VARIABLES_MAX 256
+#define VALUE_MAX 400
+
+struct variable {
+    char name[48];
+    char value[VALUE_MAX];
+};
+
+static struct variable variables[VARIABLES_MAX];
+static int variable_count;
+static int viewport = 1024;
 
 static char lower(char c)
 {
@@ -116,6 +127,11 @@ static bool parse_compound(const char **cursor, const char *end, struct css_comp
     if (p < end && is_name(*p) && !read_name(&p, end, out->tag, sizeof(out->tag)))
         return false;
     while (p < end && !is_space(*p) && *p != '>') {
+        if (!strncmp(p, ":root", 5) && !out->tag[0]) {
+            str_copy(out->tag, "html", sizeof(out->tag));
+            p += 5;
+            continue;
+        }
         if (*p == ':' && (!strncmp(p, ":link", 5) || !strncmp(p, ":visited", 8) || !strncmp(p, ":any-link", 9))) {
             p++;
             while (p < end && is_name(*p))
@@ -170,8 +186,89 @@ static const struct {
 };
 
 struct value {
-    char text[96];
+    char text[VALUE_MAX];
 };
+
+void css_variables_reset(void)
+{
+    variable_count = 0;
+}
+
+void css_set_viewport(int width)
+{
+    viewport = width > 0 ? width : 1024;
+}
+
+static void set_variable(const char *name, const char *value)
+{
+    for (int i = 0; i < variable_count; i++) {
+        if (!strcmp(variables[i].name, name)) {
+            str_copy(variables[i].value, value, VALUE_MAX);
+            return;
+        }
+    }
+    if (variable_count == VARIABLES_MAX)
+        return;
+    str_copy(variables[variable_count].name, name, sizeof(variables[0].name));
+    str_copy(variables[variable_count].value, value, VALUE_MAX);
+    variable_count++;
+}
+
+static const char *variable(const char *name, size_t length)
+{
+    for (int i = 0; i < variable_count; i++)
+        if (strlen(variables[i].name) == length && !strncmp(variables[i].name, name, length))
+            return variables[i].value;
+    return 0;
+}
+
+static const char *matching_paren(const char *p)
+{
+    int depth = 0;
+    for (; *p; p++) {
+        depth += *p == '(' ? 1 : *p == ')' ? -1 : 0;
+        if (depth < 0)
+            return p;
+    }
+    return p;
+}
+
+static void expand_variables(const char *text, char *out, size_t size, int depth)
+{
+    size_t used = 0;
+    while (*text && used + 1 < size) {
+        if (strncmp(text, "var(", 4) || depth > 4) {
+            out[used++] = *text++;
+            continue;
+        }
+        const char *name = text + 4;
+        while (*name == ' ')
+            name++;
+        const char *close = matching_paren(name);
+        const char *comma = name;
+        while (comma < close && *comma != ',')
+            comma++;
+        const char *name_end = comma;
+        while (name_end > name && name_end[-1] == ' ')
+            name_end--;
+        const char *found = variable(name, (size_t)(name_end - name));
+        char replacement[VALUE_MAX] = "";
+        if (found) {
+            str_copy(replacement, found, sizeof(replacement));
+        } else if (comma < close) {
+            size_t length = (size_t)(close - comma - 1);
+            length = length < sizeof(replacement) - 1 ? length : sizeof(replacement) - 1;
+            memcpy(replacement, comma + 1, length);
+            replacement[length] = 0;
+        }
+        char expanded[VALUE_MAX];
+        expand_variables(replacement, expanded, sizeof(expanded), depth + 1);
+        for (const char *c = expanded; *c && used + 1 < size; c++)
+            out[used++] = *c;
+        text = *close ? close + 1 : close;
+    }
+    out[used] = 0;
+}
 
 static int digit(char c)
 {
@@ -213,12 +310,53 @@ static bool parse_number(const char **p, int *hundredths)
     return true;
 }
 
+static int parse_length(const char *text, bool font);
+
+static int function_length(const char *text, bool font)
+{
+    bool clamp = !strncmp(text, "clamp(", 6);
+    bool minimum = !strncmp(text, "min(", 4);
+    const char *p = text;
+    while (*p && *p != '(')
+        p++;
+    int values[3];
+    int count = 0;
+    while (*p && *p != ')' && count < 3) {
+        p++;
+        while (*p == ' ')
+            p++;
+        int value = parse_length(p, font);
+        if (value == CSS_UNSET || value < 0)
+            return CSS_UNSET;
+        values[count++] = value;
+        int depth = 0;
+        while (*p && (depth || (*p != ',' && *p != ')'))) {
+            depth += *p == '(' ? 1 : *p == ')' ? -1 : 0;
+            p++;
+        }
+    }
+    if (!count)
+        return CSS_UNSET;
+    if (clamp && count == 3)
+        return values[1] < values[0] ? values[0] : values[1] > values[2] ? values[2] : values[1];
+    int result = values[0];
+    for (int i = 1; i < count; i++)
+        result = minimum ? (values[i] < result ? values[i] : result) : (values[i] > result ? values[i] : result);
+    return result;
+}
+
 static int parse_length(const char *text, bool font)
 {
     int hundredths;
     const char *p = text;
+    if (!strncmp(text, "clamp(", 6) || !strncmp(text, "min(", 4) || !strncmp(text, "max(", 4))
+        return function_length(text, font);
     if (!parse_number(&p, &hundredths))
         return CSS_UNSET;
+    if (!strncmp(p, "vw", 2))
+        return hundredths * viewport / 10000;
+    if (!strncmp(p, "vh", 2))
+        return hundredths * 7 / 1000;
     if (!strncmp(p, "px", 2) || !*p || *p == ' ')
         return hundredths / 100;
     if (!strncmp(p, "pt", 2))
@@ -310,23 +448,41 @@ int css_color(const char *text)
     return color == CSS_TRANSPARENT ? CSS_UNSET : color;
 }
 
+static bool color_start(const char *text, const char *p)
+{
+    if (*p == '#' || !strncmp(p, "rgb", 3))
+        return true;
+    return (p == text || !is_name(p[-1])) && *p >= 'a' && *p <= 'z';
+}
+
 static int first_color(const char *text)
 {
-    for (const char *p = text; *p;) {
-        while (*p == ' ')
-            p++;
-        if (!strncmp(p, "url(", 4) || !strncmp(p, "linear-gradient", 15) || !strncmp(p, "radial-gradient", 15))
-            return CSS_UNSET;
+    int sum[3] = { 0, 0, 0 };
+    int count = 0;
+    bool transparent = false;
+    for (const char *p = text; *p; p++) {
+        if (!strncmp(p, "url(", 4))
+            p = matching_paren(p + 4);
+        if (!*p || !color_start(text, p))
+            continue;
         int color = parse_color(p);
-        if (color != CSS_UNSET)
-            return color;
-        int depth = 0;
-        while (*p && (depth || *p != ' ')) {
-            depth += *p == '(' ? 1 : *p == ')' ? -1 : 0;
-            p++;
+        if (color == CSS_TRANSPARENT) {
+            transparent = true;
+        } else if (color != CSS_UNSET) {
+            sum[0] += color >> 16;
+            sum[1] += (color >> 8) & 0xff;
+            sum[2] += color & 0xff;
+            count++;
         }
+        if (color != CSS_UNSET && !strncmp(p, "rgb", 3))
+            p = matching_paren(p + 4);
+        else
+            while (p[1] && is_name(p[1]))
+                p++;
     }
-    return CSS_UNSET;
+    if (!count)
+        return transparent ? CSS_TRANSPARENT : CSS_UNSET;
+    return (sum[0] / count) << 16 | (sum[1] / count) << 8 | sum[2] / count;
 }
 
 static int split_values(const char *text, char parts[4][32])
@@ -426,6 +582,10 @@ static int display_value(const char *value)
         return DISPLAY_NONE;
     if (!strncmp(value, "inline", 6) || !strcmp(value, "table-cell") || !strcmp(value, "contents"))
         return DISPLAY_INLINE;
+    if (!strcmp(value, "flex"))
+        return DISPLAY_FLEX;
+    if (!strcmp(value, "grid"))
+        return DISPLAY_GRID;
     return DISPLAY_BLOCK;
 }
 
@@ -476,7 +636,19 @@ static void apply_declaration(struct css_style *style, const char *name, const c
     else if (!strcmp(name, "padding-left"))
         set(style, PROP_PADDING_LEFT, clamp_spacing(parse_length(value, false)));
     else if (!strcmp(name, "max-width") || !strcmp(name, "width"))
-        set(style, PROP_WIDTH, parse_length(value, false));
+        set(style, PROP_WIDTH, !strcmp(value, "none") || !strcmp(value, "auto") ? 0 : parse_length(value, false));
+    else if (!strcmp(name, "mix-blend-mode"))
+        set(style, PROP_BLEND, !strcmp(value, "multiply") || !strcmp(value, "darken"));
+    else if (!strcmp(name, "height"))
+        set(style, PROP_HEIGHT, parse_length(value, false));
+    else if (!strcmp(name, "flex-direction"))
+        set(style, PROP_FLEX_COLUMN, !strncmp(value, "column", 6));
+    else if (!strcmp(name, "justify-content"))
+        set(style, PROP_JUSTIFY, !strcmp(value, "center") ? ALIGN_CENTER
+                                 : !strcmp(value, "flex-end") || !strcmp(value, "end") ? ALIGN_RIGHT
+                                                                                         : ALIGN_LEFT);
+    else if (!strcmp(name, "gap") || !strcmp(name, "column-gap"))
+        set(style, PROP_GAP, clamp_spacing(parse_length(value[0] >= '0' && value[0] <= '9' ? value : "0", false)));
     else if (!strcmp(name, "border") || !strcmp(name, "border-bottom"))
         set(style, PROP_BORDER_BOTTOM, border_value(value));
     else if (!strcmp(name, "list-style") || !strcmp(name, "list-style-type"))
@@ -500,7 +672,7 @@ static void parse_declarations(const char *start, const char *end, struct css_st
         const char *stop = find_any(start, end, ";");
         const char *colon = find_any(start, stop, ":");
         if (colon < stop) {
-            char name[40] = "";
+            char name[48] = "";
             struct value value = { "" };
             size_t name_length = (size_t)(colon - start) < sizeof(name) - 1 ? (size_t)(colon - start) : sizeof(name) - 1;
             for (size_t i = 0; i < name_length; i++)
@@ -517,7 +689,13 @@ static void parse_declarations(const char *start, const char *end, struct css_st
             *important = 0;
             trim(name);
             trim(value.text);
-            apply_declaration(style, name, value.text);
+            if (name[0] == '-' && name[1] == '-') {
+                set_variable(name, value.text);
+            } else {
+                struct value expanded;
+                expand_variables(value.text, expanded.text, sizeof(expanded.text), 0);
+                apply_declaration(style, name, expanded.text);
+            }
         }
         start = stop + 1;
     }

@@ -463,7 +463,7 @@ static bool send_request(struct connection *connection, const struct url *url, c
                "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: %u\r\n", (unsigned)body_length);
     int length = format(request, sizeof(request),
                         "%s %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Mozilla/5.0 (flint; x86_64) flint/" FLINT_VERSION
-                        "\r\nAccept: text/html,text/plain;q=0.9,image/png,image/jpeg,image/gif,image/svg+xml,*/*;q=0.5\r\n"
+                        "\r\nAccept: text/html,text/plain;q=0.9,image/webp,image/png,image/jpeg,image/gif,image/svg+xml,*/*;q=0.5\r\n"
                         "Accept-Encoding: gzip\r\nAccept-Language: en\r\nConnection: keep-alive\r\n%s\r\n",
                         form_body ? "POST" : "GET", url->path, url->host, length_header);
     return connection_write(connection, request, (size_t)length) &&

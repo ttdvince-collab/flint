@@ -416,3 +416,41 @@ void ui_button(struct surface *s, int x, int y, int w, const char *label, bool p
     ui_round_frame(s, x, y, w, UI_FIELD_HEIGHT, 8, 0xc0c0c4);
     ui_text_center(s, x, y + 6, w, label, &face_ui, 0x1d1d1f);
 }
+
+static int icon_channel(const struct icon *icon, int x, int y, int channel)
+{
+    return icon->pixels[(y * icon->width + x) * 4 + channel];
+}
+
+void ui_icon_scaled(struct surface *s, int x, int y, int size, const struct icon *icon)
+{
+    if (size <= 1 || icon->channels != 4)
+        return;
+    for (int row = 0; row < size; row++) {
+        int py = y + row;
+        if (py < 0 || py >= s->height)
+            continue;
+        int sy = row * (icon->height - 1) * 256 / (size - 1);
+        int y0 = sy >> 8;
+        int fy = sy & 255;
+        int y1 = y0 + 1 < icon->height ? y0 + 1 : y0;
+        for (int column = 0; column < size; column++) {
+            int px = x + column;
+            if (px < 0 || px >= s->width)
+                continue;
+            int sx = column * (icon->width - 1) * 256 / (size - 1);
+            int x0 = sx >> 8;
+            int fx = sx & 255;
+            int x1 = x0 + 1 < icon->width ? x0 + 1 : x0;
+            int value[4];
+            for (int c = 0; c < 4; c++) {
+                int top = icon_channel(icon, x0, y0, c) +
+                          ((icon_channel(icon, x1, y0, c) - icon_channel(icon, x0, y0, c)) * fx >> 8);
+                int bottom = icon_channel(icon, x0, y1, c) +
+                             ((icon_channel(icon, x1, y1, c) - icon_channel(icon, x0, y1, c)) * fx >> 8);
+                value[c] = top + ((bottom - top) * fy >> 8);
+            }
+            blend_pixel(s, px, py, (uint32_t)value[0] << 16 | (uint32_t)value[1] << 8 | (uint32_t)value[2], value[3]);
+        }
+    }
+}

@@ -345,7 +345,17 @@ static void draw_image(const struct line *line, int top)
     if (!image || !image->picture.pixels)
         ui_round_rect(&canvas, x, top, ref->width, ref->height, 6, COLOR_PLACEHOLDER);
     else
-        picture_draw(&canvas, x, top, ref->width, ref->height, &image->picture, TOOLBAR_HEIGHT);
+        picture_draw(&canvas, x, top, ref->width, ref->height, &image->picture, TOOLBAR_HEIGHT, ref->multiply);
+}
+
+static void draw_inline_image(const struct run *run, const struct line *line, int top, int shift)
+{
+    const struct image_ref *ref = &page->images[run->image];
+    const struct image *image = find_image(ref->url);
+    int x = page_left + shift + run->x;
+    int y = top + (line->height - ref->height) / 2;
+    if (image && image->picture.pixels)
+        picture_draw(&canvas, x, y, ref->width, ref->height, &image->picture, TOOLBAR_HEIGHT, ref->multiply);
 }
 
 static void draw_scrollbar(void)
@@ -379,8 +389,13 @@ static void draw_content(void)
         else if (line->image == LINE_RULE)
             gfx_fill(&canvas, page_left, top + line->height / 2, page_width, 1, 0xe5e5ea);
         int shift = line_offset(page, line);
-        for (int r = 0; r < line->run_count; r++)
-            draw_run(&page->runs[line->first_run + r], line, top, shift);
+        for (int r = 0; r < line->run_count; r++) {
+            const struct run *run = &page->runs[line->first_run + r];
+            if (run->image >= 0)
+                draw_inline_image(run, line, top, shift);
+            else
+                draw_run(run, line, top, shift);
+        }
     }
     draw_scrollbar();
 }
@@ -453,6 +468,26 @@ static void keep_field_values(struct page *next)
     }
 }
 
+static bool decode_inline_svgs(void)
+{
+    bool decoded = false;
+    for (int i = 0; i < page->image_count && image_count < MAX_IMAGES; i++) {
+        const char *url = page->images[i].url;
+        if (strncmp(url, "inline-svg:", 11) || find_image(url) || page->images[i].source < 0)
+            continue;
+        const char *start = page->text + page->images[i].source;
+        const char *end = start;
+        while (*end && strncmp(end, "</svg>", 6))
+            end++;
+        struct image *image = &images[image_count++];
+        memset(image, 0, sizeof(*image));
+        str_copy(image->url, url, sizeof(image->url));
+        image->failed = !*end || !picture_decode(&image->picture, start, (size_t)(end + 6 - start), page_width);
+        decoded = true;
+    }
+    return decoded;
+}
+
 static void relayout(void)
 {
     layout_stale = false;
@@ -470,6 +505,14 @@ static void relayout(void)
     keep_field_values(next);
     page_free(page);
     page = next;
+    if (decode_inline_svgs()) {
+        struct page *sized = build_page(!ignore_styles);
+        if (sized) {
+            keep_field_values(sized);
+            page_free(page);
+            page = sized;
+        }
+    }
     if (focused >= page->field_count)
         focused = -1;
     scroll_by(0);
@@ -512,12 +555,15 @@ static void reset_page(void)
     scroll_y = 0;
 }
 
+
 static void set_source(char *html, const char *url)
 {
     free(source);
     source = html;
     str_copy(page_url, url, sizeof(page_url));
     css_clear(&sheet);
+    css_variables_reset();
+    css_set_viewport(page_width);
     sheet.viewport_width = page_width;
     ignore_styles = false;
     reset_page();

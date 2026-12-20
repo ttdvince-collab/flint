@@ -40,6 +40,38 @@ static void cpuid(uint32_t leaf, uint32_t out[4])
     __asm__ volatile("cpuid" : "=a"(out[0]), "=b"(out[1]), "=c"(out[2]), "=d"(out[3]) : "a"(leaf), "c"(0));
 }
 
+bool image_file(const char *name)
+{
+    static const char *const extensions[] = { ".jpg", ".jpeg", ".png", ".gif", ".bmp" };
+    size_t length = strlen(name);
+    if (!strncmp(name, "bin/", 4))
+        return false;
+    for (size_t i = 0; i < sizeof(extensions) / sizeof(extensions[0]); i++) {
+        size_t ext = strlen(extensions[i]);
+        if (length <= ext)
+            continue;
+        bool same = true;
+        for (size_t j = 0; j < ext && same; j++) {
+            char c = name[length - ext + j];
+            same = (c >= 'A' && c <= 'Z' ? c + 32 : c) == extensions[i][j];
+        }
+        if (same)
+            return true;
+    }
+    return false;
+}
+
+int open_file(const char *path)
+{
+    char args[FLINT_NAME_MAX + 16];
+    if (!strncmp(path, "bin/", 4)) {
+        format(args, sizeof(args), "%s", path + 4);
+        return spawn(path, args);
+    }
+    format(args, sizeof(args), image_file(path) ? "view %s" : "edit %s", path);
+    return spawn(image_file(path) ? "bin/view" : "bin/edit", args);
+}
+
 void cpu_name(char *name, size_t size)
 {
     uint32_t regs[4];

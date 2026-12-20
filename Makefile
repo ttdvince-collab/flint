@@ -11,6 +11,8 @@ LIMINE_BRANCH := v9.x-binary
 BEARSSL_TAG := v0.6
 STB_COMMIT := 6b5799bae8a1fe3792691ef4b72ae26434c3e799
 NANOSVG_COMMIT := 239e102ec2c691f2902e20ace2ed36ee4a35cfe6
+LIBWEBP_TAG := v1.5.0
+FLUENT_COMMIT := 1ffb34c752ecf5d402f04cfb4b392c77f57c54bc
 CA_BUNDLE := /etc/ssl/certs/ca-certificates.crt
 
 BUILD := build
@@ -20,7 +22,9 @@ COMMON_FLAGS := -target x86_64-unknown-none-elf -std=gnu17 -O2 -Wall -Wextra -ff
 	-fno-stack-protector -fno-stack-check -fno-pic -fno-pie -mno-red-zone \
 	-Iinclude -MMD -MP
 KERNEL_CFLAGS := $(COMMON_FLAGS) -mgeneral-regs-only -mcmodel=kernel -Ilimine
-USER_CFLAGS := $(COMMON_FLAGS) -Iuser -Iuser/libc -Ibearssl/inc -Istb -Inanosvg
+USER_CFLAGS := $(COMMON_FLAGS) -Iuser -Iuser/libc -Ibearssl/inc -Istb -Inanosvg -Ilibwebp/src
+WEBP_CFLAGS := -target x86_64-unknown-none-elf -std=gnu17 -O2 -w -ffreestanding -fno-stack-protector -fno-pic \
+	-fno-pie -mno-red-zone -DNDEBUG -Ilibwebp -Ilibwebp/src -Iuser/libc
 BEARSSL_CFLAGS := -target x86_64-unknown-none-elf -std=gnu17 -O2 -w -ffreestanding -fno-stack-protector \
 	-fno-pic -fno-pie -mgeneral-regs-only -mno-red-zone -Iuser/libc -Ibearssl/inc -Ibearssl/src \
 	-DBR_USE_URANDOM=0 -DBR_USE_WIN32_RAND=0 -DBR_USE_GETENTROPY=0 -DBR_USE_UNIX_TIME=0 -DBR_USE_WIN32_TIME=0 \
@@ -31,8 +35,8 @@ KERNEL_SOURCES := $(wildcard kernel/*.c)
 USER_LIB_SOURCES := user/lib.c user/libc.c user/math.c user/terminal.c user/shell.c user/ui.c
 WEB_SOURCES := user/url.c user/http.c user/html.c user/css.c user/image.c user/accounts.c user/session.c \
 	user/settings.c user/wallpaper.c
-PROGRAMS := desktop fetch hello crash web browser
-WEB_PROGRAMS := web browser desktop
+PROGRAMS := desktop fetch hello crash web browser edit view
+WEB_PROGRAMS := web browser desktop view
 
 ASSETS_C := $(BUILD)/assets.c
 UI_ASSETS_C := $(BUILD)/ui_assets.c
@@ -58,9 +62,12 @@ $(ASSETS_C): tools/mkassets.py assets/logo.png assets/vinbid.png
 	mkdir -p $(dir $@)
 	$(PYTHON) tools/mkassets.py $(FONT) assets/logo.png assets/vinbid.png $@
 
-$(UI_ASSETS_C): tools/mkui.py assets/logo.png assets/vinbid.png
+icons/gear_3d.png: tools/fetch_icons.py
+	$(PYTHON) tools/fetch_icons.py icons $(FLUENT_COMMIT)
+
+$(UI_ASSETS_C): tools/mkui.py assets/logo.png assets/vinbid.png icons/gear_3d.png
 	mkdir -p $(dir $@)
-	$(PYTHON) tools/mkui.py assets/logo.png assets/vinbid.png $@
+	$(PYTHON) tools/mkui.py assets/logo.png assets/vinbid.png icons $@
 
 bearssl/inc/bearssl.h:
 	rm -rf bearssl
@@ -78,6 +85,15 @@ nanosvg/nanosvg.h:
 	mkdir -p nanosvg
 	curl -fsSL -o nanosvg/nanosvgrast.h https://raw.githubusercontent.com/memononen/nanosvg/$(NANOSVG_COMMIT)/src/nanosvgrast.h
 	curl -fsSL -o $@ https://raw.githubusercontent.com/memononen/nanosvg/$(NANOSVG_COMMIT)/src/nanosvg.h
+
+libwebp/src/webp/decode.h:
+	git clone -q --depth 1 --branch $(LIBWEBP_TAG) https://chromium.googlesource.com/webm/libwebp libwebp
+
+$(BUILD)/libwebpdec.a: libwebp/src/webp/decode.h
+	mkdir -p $(BUILD)/libwebp
+	for f in libwebp/src/dec/*.c libwebp/src/dsp/*.c libwebp/src/utils/*.c; do \
+		$(CC) $(WEBP_CFLAGS) -c $$f -o $(BUILD)/libwebp/$$(basename $$f .c).o || exit 1; done
+	$(AR) rcs $@ $(BUILD)/libwebp/*.o
 
 $(BUILD)/trust_anchors.c: bearssl/build/brssl $(CA_BUNDLE)
 	mkdir -p $(dir $@)
@@ -104,7 +120,7 @@ $(BUILD)/kernel/interrupts.o: kernel/interrupts.asm
 $(BUILD)/flint.elf: $(KERNEL_OBJECTS) kernel/linker.ld
 	$(LD) -nostdlib -static -z max-page-size=0x1000 -T kernel/linker.ld $(KERNEL_OBJECTS) -o $@
 
-$(BUILD)/user/%.o: %.c | bearssl/inc/bearssl.h stb/stb_image.h nanosvg/nanosvg.h
+$(BUILD)/user/%.o: %.c | bearssl/inc/bearssl.h stb/stb_image.h nanosvg/nanosvg.h libwebp/src/webp/decode.h
 	mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
@@ -141,10 +157,10 @@ $(BUILD)/rootfs/bin/%: $(BUILD)/user/user/%.o $(BUILD)/libflint.a user/linker.ld
 	$(LD) -nostdlib -static -z max-page-size=0x1000 -T user/linker.ld $< $(BUILD)/libflint.a -o $@
 
 $(addprefix $(BUILD)/rootfs/bin/,$(WEB_PROGRAMS)): $(BUILD)/rootfs/bin/%: $(BUILD)/user/user/%.o $(BUILD)/libweb.a \
-		$(BUILD)/libbearssl.a $(BUILD)/libflint.a user/linker.ld
+		$(BUILD)/libbearssl.a $(BUILD)/libwebpdec.a $(BUILD)/libflint.a user/linker.ld
 	mkdir -p $(dir $@)
 	$(LD) -nostdlib -static -z max-page-size=0x1000 -T user/linker.ld $< $(BUILD)/libweb.a $(BUILD)/libbearssl.a \
-		$(BUILD)/libflint.a -o $@
+		$(BUILD)/libwebpdec.a $(BUILD)/libflint.a -o $@
 
 $(BUILD)/initrd.tar: $(PROGRAM_BINARIES) $(ROOTFS_FILES) assets/wallpaper-stars.jpg
 	cp $(ROOTFS_FILES) $(BUILD)/rootfs/

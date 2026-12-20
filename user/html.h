@@ -20,6 +20,7 @@ enum face_index {
     FACE_H1,
     FACE_MONO,
     FACE_MONO_BOLD,
+    FACE_DISPLAY,
     FACE_COUNT
 };
 
@@ -32,7 +33,8 @@ enum run_style {
     STYLE_FIELD = 32,
     STYLE_BUTTON = 64,
     STYLE_CHECK = 128,
-    STYLE_PLAIN = 256
+    STYLE_PLAIN = 256,
+    STYLE_IMAGE = 512
 };
 
 enum field_type {
@@ -56,6 +58,7 @@ struct run {
     int face;
     int color;
     int background;
+    int image;
 };
 
 struct line {
@@ -95,6 +98,8 @@ struct field {
 
 struct image_ref {
     char url[URL_MAX];
+    int source;
+    bool multiply;
     int x;
     int width;
     int height;

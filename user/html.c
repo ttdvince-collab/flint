@@ -23,6 +23,10 @@ struct computed {
     int align;
     int line_align;
     bool in_cell;
+    bool in_flex;
+    bool flex_row;
+    int gap;
+    int image_limit;
     bool list_none;
     bool block;
     bool pre;
@@ -64,6 +68,7 @@ struct builder {
     int word_length;
     char bullet[16];
     bool bullet_pending;
+    struct css_style element_css;
 };
 
 static bool grow(void **array, int *capacity, int needed, size_t item)
@@ -147,7 +152,7 @@ const struct typeface *page_face(const struct page *page, int face)
 {
     static const struct typeface *const faces[FACE_COUNT] = {
         &face_ui, &face_ui_bold, &face_small, &face_text17, &face_h3,        &face_text21,
-        &face_h2, &face_large,   &face_h1,    &face_mono,   &face_mono_bold,
+        &face_h2, &face_large,   &face_h1,    &face_mono,   &face_mono_bold, &face_display,
     };
     if (page->monospace)
         return face == FACE_MONO_BOLD || face == FACE_UI_BOLD ? &face_mono_bold : &face_mono;
@@ -167,7 +172,7 @@ static int choose_face(const struct computed *style)
         return bold ? FACE_H3 : FACE_TEXT17;
     if (style->size <= 22)
         return bold ? FACE_H2 : FACE_TEXT21;
-    return style->size <= 25 ? FACE_LARGE : FACE_H1;
+    return style->size <= 25 ? FACE_LARGE : style->size < 36 ? FACE_H1 : FACE_DISPLAY;
 }
 
 static struct ink current_ink(struct builder *b)
@@ -216,8 +221,8 @@ static void append_run(struct builder *b, const char *text, int length, struct i
     } else {
         if (!grow((void **)&page->runs, &page->run_capacity, page->run_count + 1, sizeof(struct run)))
             return;
-        page->runs[page->run_count++] =
-            (struct run){ offset, length, b->x, width, ink.style, link, field, ink.face, ink.color, ink.background };
+        page->runs[page->run_count++] = (struct run){ offset,     length,     b->x,      width,           ink.style, link,
+                                                      field,      ink.face,   ink.color, ink.background, -1 };
         line->run_count++;
     }
     b->x += width;
@@ -800,6 +805,24 @@ static void open_form(struct builder *b, const char *tag, const char *end)
     b->form = page->form_count - 1;
 }
 
+static void place_inline_image(struct builder *b, int index, int width)
+{
+    flush_word(b);
+    if (b->bullet_pending)
+        place_bullet(b);
+    bool space = b->space_pending && b->x > b->indent;
+    int gap = space ? 4 : 0;
+    if (b->x + gap + width > b->limit && b->x > b->indent) {
+        push_line(b);
+        gap = 0;
+    }
+    b->x += gap;
+    struct ink ink = plain_ink(STYLE_IMAGE);
+    append_run(b, "", 0, ink, b->link, -1, width);
+    b->page->runs[b->page->run_count - 1].image = index;
+    b->space_pending = true;
+}
+
 static void place_image(struct builder *b, int index)
 {
     flush_word(b);
@@ -835,6 +858,99 @@ static bool image_size(struct builder *b, const char *url, int *width, int *heig
     return true;
 }
 
+static bool css_size(struct builder *b, int *width, int *height)
+{
+    int css_width = b->element_css.values[PROP_WIDTH];
+    int css_height = b->element_css.values[PROP_HEIGHT];
+    css_width = css_width > 0 ? css_width : 0;
+    css_height = css_height > 0 ? css_height : 0;
+    if (css_width && css_height) {
+        *width = css_width;
+        *height = css_height;
+    } else if (css_width && *width) {
+        *height = *height * css_width / *width;
+        *width = css_width;
+    } else if (css_height && *height) {
+        *width = *width * css_height / *height;
+        *height = css_height;
+    } else {
+        return false;
+    }
+    return *width > 0 && *height > 0;
+}
+
+static void svg_box(const char *tag, const char *end, int *width, int *height)
+{
+    char view[64];
+    if (!attribute(tag, end, "viewbox", view, sizeof(view)))
+        return;
+    int numbers[4] = { 0, 0, 0, 0 };
+    const char *p = view;
+    for (int i = 0; i < 4 && *p; i++) {
+        while (*p == ' ' || *p == ',')
+            p++;
+        while (*p >= '0' && *p <= '9')
+            numbers[i] = numbers[i] * 10 + (*p++ - '0');
+        while (*p && *p != ' ' && *p != ',')
+            p++;
+    }
+    if (numbers[2] <= 0 || numbers[3] <= 0)
+        return;
+    if (!*width && !*height) {
+        *width = numbers[2];
+        *height = numbers[3];
+    } else if (!*height) {
+        *height = *width * numbers[3] / numbers[2];
+    } else if (!*width) {
+        *width = *height * numbers[2] / numbers[3];
+    }
+}
+
+static const char *add_svg(struct builder *b, const char *tag, const char *end, const char *start, const char *content)
+{
+    struct page *page = b->page;
+    const char *close = closing_tag(content, "svg");
+    const char *after = skip_element(content, "svg");
+    if (page->image_count >= MAX_IMAGES || !*close)
+        return after;
+    int offset = add_text(page, start, (int)(after - start));
+    if (offset < 0)
+        return after;
+    int width = number_attribute(tag, end, "width");
+    int height = number_attribute(tag, end, "height");
+    char percent[16];
+    if (!width && attribute(tag, end, "width", percent, sizeof(percent)) && contains(percent, "%"))
+        width = b->limit - b->indent;
+    svg_box(tag, end, &width, &height);
+    css_size(b, &width, &height);
+    if (width <= 0 || height <= 0)
+        return after;
+    struct image_ref *ref = grow_item((void **)&page->images, &page->image_count, &page->image_capacity,
+                                      sizeof(struct image_ref));
+    if (!ref)
+        return after;
+    uint32_t hash = 2166136261u;
+    for (const char *c = start; c < after; c++)
+        hash = (hash ^ (uint8_t)*c) * 16777619u;
+    format(ref->url, sizeof(ref->url), "inline-svg:%x:%d", hash, (int)(after - start));
+    ref->source = offset;
+    ref->link = b->link;
+    int max = b->limit - b->indent;
+    if (width > max) {
+        height = height * max / width;
+        width = max;
+    }
+    ref->width = width;
+    ref->height = height;
+    if (height <= 64 && width <= 320) {
+        place_inline_image(b, page->image_count - 1, width);
+    } else {
+        ref->x = b->indent;
+        place_image(b, page->image_count - 1);
+    }
+    return after;
+}
+
 static void add_image(struct builder *b, const char *tag, const char *end)
 {
     struct page *page = b->page;
@@ -853,8 +969,13 @@ static void add_image(struct builder *b, const char *tag, const char *end)
             return;
         url_resolve(b->base, src, ref->url, sizeof(ref->url));
         ref->link = b->link;
+        ref->source = -1;
+        ref->multiply = b->element_css.values[PROP_BLEND] == 1;
         bool known = image_size(b, ref->url, &width, &height);
+        known = css_size(b, &width, &height) || known;
         int max = b->limit - b->indent;
+        if (style_now(b)->image_limit && max > style_now(b)->image_limit)
+            max = style_now(b)->image_limit;
         if (known && width > max) {
             height = height * max / width;
             width = max;
@@ -862,6 +983,12 @@ static void add_image(struct builder *b, const char *tag, const char *end)
         if (known && height > MAX_IMAGE_HEIGHT) {
             width = width * MAX_IMAGE_HEIGHT / height;
             height = MAX_IMAGE_HEIGHT;
+        }
+        if (known && width >= 8 && height >= 8 && height <= 64 && width <= 320) {
+            ref->width = width;
+            ref->height = height;
+            place_inline_image(b, page->image_count - 1, width);
+            return;
         }
         if (known && width >= MIN_IMAGE && height >= MIN_IMAGE) {
             ref->x = b->indent;
@@ -1021,6 +1148,9 @@ static void inherit(struct builder *b, const char *name, const struct css_style 
         c->list_none = v[PROP_LIST_STYLE];
     if (NAME_IS(name, "td", "th"))
         c->in_cell = true;
+    c->in_flex = parent->flex_row;
+    c->flex_row = false;
+    c->gap = 0;
 }
 
 static int open_box(struct builder *b, int color, int border)
@@ -1122,6 +1252,7 @@ static bool enter_element(struct builder *b, const char *name, const char *tag, 
     int depth = b->depth < ELEMENT_DEPTH ? b->depth + 1 : ELEMENT_DEPTH;
     struct css_style css;
     element_style(b, tag, end, depth, &css);
+    b->element_css = css;
     bool protected = NAME_IS(name, "html", "body", "main");
     if (!protected && (css.values[PROP_DISPLAY] == DISPLAY_NONE || css.values[PROP_VISIBILITY] == 1))
         return true;
@@ -1132,15 +1263,32 @@ static bool enter_element(struct builder *b, const char *name, const char *tag, 
     c.indent_before = b->indent;
     c.limit_before = b->limit;
     c.link_before = b->link;
-    bool block = css.values[PROP_DISPLAY] != CSS_UNSET ? css.values[PROP_DISPLAY] == DISPLAY_BLOCK : tag_is_block(name);
-    if (style_now(b)->in_cell && !NAME_IS(name, "table", "tr", "td", "th", "ul", "ol", "li"))
+    int display = css.values[PROP_DISPLAY];
+    bool block = display != CSS_UNSET ? display == DISPLAY_BLOCK || display == DISPLAY_FLEX || display == DISPLAY_GRID
+                                      : tag_is_block(name);
+    if (display == DISPLAY_GRID)
+        c.image_limit = 320;
+    const struct computed *parent = style_now(b);
+    if ((parent->in_cell || parent->flex_row) &&
+        !NAME_IS(name, "table", "tr", "td", "th", "ul", "ol", "li"))
         block = false;
+    if (parent->flex_row && (NAME_IS(name, "ul", "ol", "li")))
+        block = false;
+    if (parent->flex_row && b->x > b->indent) {
+        flush_word(b);
+        b->x += parent->gap ? parent->gap : 8;
+        b->space_pending = false;
+    }
+    if (display == DISPLAY_FLEX && css.values[PROP_FLEX_COLUMN] != 1) {
+        c.flex_row = true;
+        c.gap = css.values[PROP_GAP] != CSS_UNSET ? css.values[PROP_GAP] : 0;
+    }
     char unused[32];
     bool cell_color = NAME_IS(name, "td", "th") && attribute(tag, end, "bgcolor", unused, sizeof(unused));
     if (NAME_IS(name, "table", "tr"))
         c.in_cell = false;
     if (block) {
-        c.line_align = c.align;
+        c.line_align = c.flex_row && css.values[PROP_JUSTIFY] == ALIGN_CENTER ? ALIGN_CENTER : c.align;
         enter_block(b, name, &css, &c);
     } else {
         flush_word(b);
@@ -1253,7 +1401,6 @@ static const char *handle_tag(struct builder *b, const char *cursor)
     if (!length)
         return next;
     if (closing) {
-        close_element(b, name);
         handle_close(b, name);
         return next;
     }
@@ -1268,10 +1415,10 @@ static const char *handle_tag(struct builder *b, const char *cursor)
                                 "source", "embed", "param", "track");
     char language[16];
     bool other_language = !strcmp(name, "a") && attribute(p, end, "hreflang", language, sizeof(language));
-    if (NAME_IS(name, "script", "svg", "template", "iframe", "object", "noembed", "math") || other_language ||
+    if (NAME_IS(name, "script", "template", "iframe", "object", "noembed", "math") || other_language ||
         (!void_element && hidden(p, end)))
         return skip_element(next, name);
-    bool consumed = NAME_IS(name, "textarea", "button", "select");
+    bool consumed = NAME_IS(name, "textarea", "button", "select", "svg");
     bool self_closing = end > p && end[-1] == '/';
     if (enter_element(b, name, p, end, !(void_element || consumed || self_closing)))
         return void_element ? next : skip_element(next, name);
@@ -1282,6 +1429,8 @@ static const char *handle_tag(struct builder *b, const char *cursor)
         return add_button(b, p, end, next);
     if (!strcmp(name, "select"))
         return add_select(b, p, end, next);
+    if (!strcmp(name, "svg"))
+        return add_svg(b, p, end, cursor, next);
     handle_open(b, name, p, end);
     return next;
 }
@@ -1306,6 +1455,11 @@ static struct page *new_page(int width, bool monospace)
 
 static int run_height(const struct page *page, const struct run *run, int *ascent)
 {
+    if (run->image >= 0) {
+        int height = page->images[run->image].height;
+        *ascent = height;
+        return height + 6;
+    }
     if (run->style & (STYLE_FIELD | STYLE_BUTTON | STYLE_CHECK) && run->field >= 0) {
         *ascent = FIELD_HEIGHT - 8;
         return FIELD_HEIGHT + 4;

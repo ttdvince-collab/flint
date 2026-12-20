@@ -9,7 +9,7 @@ static void command_help(int argc, char **argv)
 {
     (void)argc;
     (void)argv;
-    puts("commands: help ls cat write cp rm ps run net lsdev echo uptime clear reboot shutdown");
+    puts("commands: help ls cat open write cp rm ps run net lsdev echo uptime clear reboot shutdown");
     puts("programs: fetch web browser hello crash");
     puts("any program in bin/ can be started by name, for example: web example.com");
 }
@@ -148,6 +148,21 @@ static void launch(int argc, char **argv)
         printf("%s: command not found\n", argv[0]);
 }
 
+static void command_open(int argc, char **argv)
+{
+    if (argc < 2) {
+        puts("usage: open <file>");
+        return;
+    }
+    char path[FLINT_NAME_MAX];
+    size_t used = 0;
+    path[0] = 0;
+    for (int i = 1; i < argc && used < sizeof(path); i++)
+        used += (size_t)format(path + used, sizeof(path) - used, i > 1 ? " %s" : "%s", argv[i]);
+    if (open_file(path) < 0)
+        printf("open: cannot open %s\n", path);
+}
+
 static void command_run(int argc, char **argv)
 {
     if (argc < 2) {
@@ -209,7 +224,7 @@ struct command {
 
 static const struct command commands[] = {
     { "help", command_help }, { "ls", command_ls },         { "cat", command_cat },
-    { "write", command_write }, { "cp", command_cp }, { "rm", command_rm },       { "ps", command_ps },
+    { "write", command_write }, { "cp", command_cp }, { "open", command_open }, { "rm", command_rm },       { "ps", command_ps },
     { "echo", command_echo },   { "uptime", command_uptime }, { "clear", command_clear },
     { "run", command_run },     { "net", command_net },       { "lsdev", command_lsdev },
     { "reboot", command_reboot }, { "shutdown", command_shutdown },

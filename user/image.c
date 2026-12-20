@@ -1,5 +1,6 @@
 #include <nanosvg.h>
 #include <nanosvgrast.h>
+#include <webp/decode.h>
 
 #include "image.h"
 #include "stb.h"
@@ -104,10 +105,25 @@ static bool decode_svg(struct picture *picture, const char *data, size_t length,
     return ok;
 }
 
+static bool decode_webp(struct picture *picture, const char *data, size_t length, int max_width)
+{
+    int width, height;
+    if (!WebPGetInfo((const uint8_t *)data, length, &width, &height) || (int64_t)width * height > MAX_PIXELS)
+        return false;
+    uint8_t *rgba = WebPDecodeRGBA((const uint8_t *)data, length, &width, &height);
+    if (!rgba)
+        return false;
+    bool ok = store(picture, rgba, width, height, max_width);
+    WebPFree(rgba);
+    return ok;
+}
+
 bool picture_decode(struct picture *picture, const char *data, size_t length, int max_width)
 {
     if (looks_like_svg(data, length))
         return decode_svg(picture, data, length, max_width);
+    if (length > 12 && !memcmp(data, "RIFF", 4) && !memcmp(data + 8, "WEBP", 4))
+        return decode_webp(picture, data, length, max_width);
     int width, height, channels;
     const stbi_uc *bytes = (const stbi_uc *)data;
     if (!stbi_info_from_memory(bytes, (int)length, &width, &height, &channels) ||
@@ -121,7 +137,16 @@ bool picture_decode(struct picture *picture, const char *data, size_t length, in
     return ok;
 }
 
-void picture_draw(struct surface *s, int x, int y, int width, int height, const struct picture *picture, int clip_top)
+static uint32_t multiply_pixel(uint32_t a, uint32_t b)
+{
+    uint32_t result = 0;
+    for (int shift = 0; shift < 24; shift += 8)
+        result |= (((a >> shift) & 0xff) * ((b >> shift) & 0xff) / 255) << shift;
+    return result;
+}
+
+void picture_draw(struct surface *s, int x, int y, int width, int height, const struct picture *picture, int clip_top,
+                  bool multiply)
 {
     for (int row = 0; row < height; row++) {
         int py = y + row;
@@ -131,8 +156,38 @@ void picture_draw(struct surface *s, int x, int y, int width, int height, const 
         uint32_t *dest = s->pixels + (size_t)py * s->pitch;
         for (int column = 0; column < width; column++) {
             int px = x + column;
-            if (px >= 0 && px < s->width)
-                dest[px] = source[column * picture->width / width];
+            if (px < 0 || px >= s->width)
+                continue;
+            uint32_t color = source[column * picture->width / width];
+            dest[px] = multiply ? multiply_pixel(dest[px], color) : color;
         }
     }
+}
+
+bool picture_load(const char *path, struct picture *picture, int max_width)
+{
+    int fd = open(path, 0);
+    if (fd < 0)
+        return false;
+    size_t capacity = 65536;
+    size_t length = 0;
+    char *data = malloc(capacity);
+    long count;
+    while (data && (count = read(fd, data + length, capacity - length)) > 0) {
+        length += (size_t)count;
+        if (length == capacity) {
+            char *grown = realloc(data, capacity * 2);
+            if (!grown) {
+                free(data);
+                data = 0;
+                break;
+            }
+            data = grown;
+            capacity *= 2;
+        }
+    }
+    close(fd);
+    bool ok = data && picture_decode(picture, data, length, max_width);
+    free(data);
+    return ok;
 }

@@ -11,4 +11,6 @@ struct picture {
 };
 
 bool picture_decode(struct picture *picture, const char *data, size_t length, int max_width);
-void picture_draw(struct surface *s, int x, int y, int width, int height, const struct picture *picture, int clip_top);
+void picture_draw(struct surface *s, int x, int y, int width, int height, const struct picture *picture, int clip_top,
+                  bool multiply);
+bool picture_load(const char *path, struct picture *picture, int max_width);

@@ -3,55 +3,6 @@
 static uint32_t *pixels;
 static char current[FLINT_NAME_MAX];
 
-bool image_file(const char *name)
-{
-    static const char *const extensions[] = { ".jpg", ".jpeg", ".png", ".gif", ".bmp" };
-    size_t length = strlen(name);
-    if (!strncmp(name, "bin/", 4))
-        return false;
-    for (size_t i = 0; i < sizeof(extensions) / sizeof(extensions[0]); i++) {
-        size_t ext = strlen(extensions[i]);
-        if (length <= ext)
-            continue;
-        bool same = true;
-        for (size_t j = 0; j < ext && same; j++) {
-            char c = name[length - ext + j];
-            same = (c >= 'A' && c <= 'Z' ? c + 32 : c) == extensions[i][j];
-        }
-        if (same)
-            return true;
-    }
-    return false;
-}
-
-bool picture_load(const char *path, struct picture *picture, int max_width)
-{
-    int fd = open(path, 0);
-    if (fd < 0)
-        return false;
-    size_t capacity = 65536;
-    size_t length = 0;
-    char *data = malloc(capacity);
-    long count;
-    while (data && (count = read(fd, data + length, capacity - length)) > 0) {
-        length += (size_t)count;
-        if (length == capacity) {
-            char *grown = realloc(data, capacity * 2);
-            if (!grown) {
-                free(data);
-                data = 0;
-                break;
-            }
-            data = grown;
-            capacity *= 2;
-        }
-    }
-    close(fd);
-    bool ok = data && picture_decode(picture, data, length, max_width);
-    free(data);
-    return ok;
-}
-
 static int glow(int x, int y, int cx, int cy, int radius)
 {
     int64_t dx = x - cx;

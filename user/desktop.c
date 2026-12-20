@@ -1,3 +1,5 @@
+#include <math.h>
+
 #include "desktop.h"
 #include "shell.h"
 #include "terminal.h"
@@ -5,11 +7,14 @@
 #define MENU_HEIGHT 26
 #define TITLE_HEIGHT 32
 #define RADIUS 10
-#define DOCK_ICON 54
-#define DOCK_PAD 6
-#define DOCK_HEIGHT 72
-#define DOCK_GAP 8
+#define DOCK_ICON 52
+#define DOCK_MAX 84
+#define DOCK_HEIGHT 70
+#define DOCK_GAP 12
 #define DOCK_BOTTOM 8
+#define DOCK_REACH 150
+#define BOUNCE_MS 1000
+#define MESH 4
 #define BUILTIN_COUNT 4
 #define MENU_WIDTH 190
 #define MENU_ROW 26
@@ -20,7 +25,7 @@
 #define TERMINAL_ROWS 26
 
 enum builtin_id { WINDOW_TERMINAL, WINDOW_FILES, WINDOW_ABOUT, WINDOW_SETTINGS };
-enum dock_item { DOCK_FILES, DOCK_TERMINAL, DOCK_BROWSER, DOCK_SETTINGS, DOCK_ABOUT, DOCK_COUNT };
+enum dock_item { DOCK_FILES, DOCK_TERMINAL, DOCK_BROWSER, DOCK_NOTES, DOCK_SETTINGS, DOCK_ABOUT, DOCK_COUNT };
 enum menu_item { MENU_SETTINGS, MENU_LOCK, MENU_LOG_OUT, MENU_RESTART, MENU_SHUT_DOWN, MENU_COUNT };
 
 struct window {
@@ -61,11 +66,31 @@ static uint32_t under_cursor[32 * 32];
 static int under_x;
 static int under_y;
 static int last_minute = -1;
+static uint64_t bounce_start[DOCK_COUNT];
+static bool near_dock;
+
+struct wobble {
+    struct window *window;
+    bool grabbed;
+    float x[MESH][MESH];
+    float y[MESH][MESH];
+    float vx[MESH][MESH];
+    float vy[MESH][MESH];
+    float grab_dx;
+    float grab_dy;
+    int grab_row;
+    int grab_column;
+    uint64_t last;
+};
+
+static struct wobble wobble;
+static uint32_t *offscreen;
+static size_t offscreen_size;
 
 static const char *const month_names[] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun",
                                            "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
 static const char *const day_names[] = { "Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed" };
-static const char *const dock_labels[] = { "Files", "Terminal", "Browser", "Settings", "About flint" };
+static const char *const dock_labels[] = { "Files", "Terminal", "Browser", "Notes", "Settings", "About flint" };
 static const char *const menu_labels[] = { "Settings", "Lock Screen", "Log Out", "Restart", "Shut Down" };
 
 static void draw_terminal(int x, int y, int w, int h)
@@ -79,7 +104,8 @@ static void draw_file_row(int x, int row_y, int w, int index, const char *name, 
     if (index % 2)
         gfx_fill(&screen, x, row_y, w, FILE_ROW, 0xf4f4f6);
     bool program = !strncmp(name, "bin/", 4);
-    ui_icon(&screen, x + 14, row_y + 4, program ? &icon_program : &icon_file, 0);
+    const struct icon *icon = program ? &icon_program : image_file(name) ? &icon_image : &icon_file;
+    ui_icon(&screen, x + 14, row_y + 4, icon, 0);
     ui_text(&screen, x + 44, row_y + 6, program ? name + 4 : name, &face_ui, 0x1d1d1f);
     char size_text[24];
     if (size >= 1024)
@@ -115,11 +141,8 @@ static void click_files(int x, int y)
     char name[FLINT_NAME_MAX];
     if (readdir((y - FILE_HEADER) / FILE_ROW, name, sizeof(name)) < 0)
         return;
-    char command[FLINT_NAME_MAX + 8];
-    format(command, sizeof(command), strncmp(name, "bin/", 4) ? "cat %s" : "run %s", name);
-    shell_execute(command);
-    if (strcmp(name, "bin/browser"))
-        raise_window(&windows[WINDOW_TERMINAL]);
+    if (open_file(name) < 0)
+        printf("files: cannot open %s\n", name);
 }
 
 static void about_line(int x, int y, int w, const char *label, const char *value)
@@ -258,6 +281,8 @@ static void forget_window(struct window *window)
         captured = 0;
     if (dragging == window)
         dragging = 0;
+    if (wobble.window == window)
+        wobble.window = 0;
     window->used = false;
     dirty = true;
 }
@@ -368,10 +393,8 @@ static void draw_title_bar(const struct window *window, bool focused)
     ui_text_center(&screen, window->x, window->y + 8, window->w, title, &face_title, color);
 }
 
-static void draw_window(struct window *window, bool focused)
+static void paint_window(struct window *window, bool focused)
 {
-    ui_shadow(&screen, window->x, window->y, window->w, window->h, RADIUS, focused ? 34 : 22, focused ? 120 : 70,
-              focused ? 12 : 6);
     save_corners(window);
     draw_title_bar(window, focused);
     int content_y = window->y + TITLE_HEIGHT;
@@ -383,6 +406,169 @@ static void draw_window(struct window *window, bool focused)
     restore_corners(window);
     ui_round_frame(&screen, window->x, window->y, window->w, window->h, RADIUS,
                    window->dark ? 0x0c0c0e : 0xb4b4b8);
+}
+
+static void rest_point(int row, int column, float *x, float *y)
+{
+    const struct window *window = wobble.window;
+    *x = (float)window->x + (float)window->w * column / (MESH - 1);
+    *y = (float)window->y + (float)window->h * row / (MESH - 1);
+}
+
+static void start_wobble(struct window *window)
+{
+    wobble.window = window;
+    wobble.grabbed = true;
+    wobble.last = uptime_ms();
+    float best = 1e9f;
+    for (int row = 0; row < MESH; row++) {
+        for (int column = 0; column < MESH; column++) {
+            rest_point(row, column, &wobble.x[row][column], &wobble.y[row][column]);
+            wobble.vx[row][column] = 0;
+            wobble.vy[row][column] = 0;
+            float dx = wobble.x[row][column] - (float)mouse_x;
+            float dy = wobble.y[row][column] - (float)mouse_y;
+            if (dx * dx + dy * dy < best) {
+                best = dx * dx + dy * dy;
+                wobble.grab_row = row;
+                wobble.grab_column = column;
+            }
+        }
+    }
+    wobble.grab_dx = wobble.x[wobble.grab_row][wobble.grab_column] - (float)mouse_x;
+    wobble.grab_dy = wobble.y[wobble.grab_row][wobble.grab_column] - (float)mouse_y;
+}
+
+static void spring(int row, int column, int other_row, int other_column, float *fx, float *fy)
+{
+    if (other_row < 0 || other_column < 0 || other_row >= MESH || other_column >= MESH)
+        return;
+    float rx, ry, ox, oy;
+    rest_point(row, column, &rx, &ry);
+    rest_point(other_row, other_column, &ox, &oy);
+    *fx += 180 * ((wobble.x[other_row][other_column] - wobble.x[row][column]) - (ox - rx));
+    *fy += 180 * ((wobble.y[other_row][other_column] - wobble.y[row][column]) - (oy - ry));
+}
+
+static bool wobble_step(float dt)
+{
+    float motion = 0;
+    for (int row = 0; row < MESH; row++) {
+        for (int column = 0; column < MESH; column++) {
+            if (wobble.grabbed && row == wobble.grab_row && column == wobble.grab_column) {
+                wobble.x[row][column] = (float)mouse_x + wobble.grab_dx;
+                wobble.y[row][column] = (float)mouse_y + wobble.grab_dy;
+                continue;
+            }
+            float rx, ry;
+            rest_point(row, column, &rx, &ry);
+            float fx = 40 * (rx - wobble.x[row][column]);
+            float fy = 40 * (ry - wobble.y[row][column]);
+            spring(row, column, row - 1, column, &fx, &fy);
+            spring(row, column, row + 1, column, &fx, &fy);
+            spring(row, column, row, column - 1, &fx, &fy);
+            spring(row, column, row, column + 1, &fx, &fy);
+            wobble.vx[row][column] = (wobble.vx[row][column] + fx * dt) * 0.93f;
+            wobble.vy[row][column] = (wobble.vy[row][column] + fy * dt) * 0.93f;
+            wobble.x[row][column] += wobble.vx[row][column] * dt;
+            wobble.y[row][column] += wobble.vy[row][column] * dt;
+            motion += fabsf(wobble.vx[row][column]) + fabsf(wobble.vy[row][column]) +
+                      fabsf(rx - wobble.x[row][column]) + fabsf(ry - wobble.y[row][column]);
+        }
+    }
+    return wobble.grabbed || motion > 2;
+}
+
+static void wobble_tick(void)
+{
+    if (!wobble.window)
+        return;
+    uint64_t now = uptime_ms();
+    int steps = (int)(now - wobble.last) / 4;
+    steps = steps > 20 ? 20 : steps;
+    for (int i = 0; i < steps; i++)
+        if (!wobble_step(0.004f)) {
+            wobble.window = 0;
+            break;
+        }
+    wobble.last += (uint64_t)steps * 4;
+    dirty = true;
+}
+
+static void plot(uint32_t color, float x, float y)
+{
+    int px = (int)x;
+    int py = (int)y;
+    for (int dy = 0; dy < 2; dy++) {
+        int row = py + dy;
+        if (row < 0 || row >= screen.height)
+            continue;
+        uint32_t *line = screen.pixels + (size_t)row * screen.width;
+        if (px >= 0 && px < screen.width)
+            line[px] = color;
+        if (px + 1 >= 0 && px + 1 < screen.width)
+            line[px + 1] = color;
+    }
+}
+
+static void warp_window(const uint32_t *pixels, int w, int h)
+{
+    for (int sy = 0; sy < h; sy++) {
+        float v = (float)sy * (MESH - 1) / (float)(h - 1);
+        int row = v >= MESH - 1 ? MESH - 2 : (int)v;
+        float fv = v - (float)row;
+        for (int patch = 0; patch < MESH - 1; patch++) {
+            float ax = wobble.x[row][patch] + (wobble.x[row + 1][patch] - wobble.x[row][patch]) * fv;
+            float ay = wobble.y[row][patch] + (wobble.y[row + 1][patch] - wobble.y[row][patch]) * fv;
+            float bx = wobble.x[row][patch + 1] + (wobble.x[row + 1][patch + 1] - wobble.x[row][patch + 1]) * fv;
+            float by = wobble.y[row][patch + 1] + (wobble.y[row + 1][patch + 1] - wobble.y[row][patch + 1]) * fv;
+            int first = patch * (w - 1) / (MESH - 1);
+            int last = (patch + 1) * (w - 1) / (MESH - 1);
+            float span = (float)(last - first ? last - first : 1);
+            for (int sx = first; sx <= last; sx++) {
+                if (!ui_coverage(sx, sy, 0, 0, w, h, RADIUS))
+                    continue;
+                float fu = (float)(sx - first) / span;
+                plot(pixels[(size_t)sy * w + sx], ax + (bx - ax) * fu, ay + (by - ay) * fu);
+            }
+        }
+    }
+}
+
+static void draw_wobbly(struct window *window, bool focused)
+{
+    size_t needed = (size_t)window->w * window->h;
+    if (needed > offscreen_size) {
+        uint32_t *bigger = realloc(offscreen, needed * 4);
+        if (!bigger) {
+            paint_window(window, focused);
+            return;
+        }
+        offscreen = bigger;
+        offscreen_size = needed;
+    }
+    struct surface real = screen;
+    int x = window->x;
+    int y = window->y;
+    screen = (struct surface){ offscreen, window->w, window->h, window->w };
+    window->x = 0;
+    window->y = 0;
+    paint_window(window, focused);
+    window->x = x;
+    window->y = y;
+    screen = real;
+    warp_window(offscreen, window->w, window->h);
+}
+
+static void draw_window(struct window *window, bool focused)
+{
+    if (wobble.window == window) {
+        draw_wobbly(window, focused);
+        return;
+    }
+    ui_shadow(&screen, window->x, window->y, window->w, window->h, RADIUS, focused ? 34 : 22, focused ? 120 : 70,
+              focused ? 12 : 6);
+    paint_window(window, focused);
 }
 
 static void format_clock(char *text, size_t size)
@@ -455,36 +641,48 @@ static void draw_menu(void)
     }
 }
 
-static int dock_width(void)
-{
-    return DOCK_COUNT * (DOCK_ICON + DOCK_GAP) + DOCK_GAP * 2;
-}
-
-static int dock_left(void)
-{
-    return (screen.width - dock_width()) / 2;
-}
-
 static int dock_top(void)
 {
     return screen.height - DOCK_HEIGHT - DOCK_BOTTOM;
 }
 
-static int dock_item_x(int index)
+static bool mouse_near_dock(void)
 {
-    return dock_left() + DOCK_GAP * 3 / 2 + index * (DOCK_ICON + DOCK_GAP);
+    return mouse_y >= dock_top() - 40;
+}
+
+static int dock_layout(int sizes[DOCK_COUNT], int lefts[DOCK_COUNT])
+{
+    int base_width = DOCK_COUNT * (DOCK_ICON + DOCK_GAP) + DOCK_GAP;
+    int base_left = (screen.width - base_width) / 2;
+    int total = DOCK_GAP;
+    for (int i = 0; i < DOCK_COUNT; i++) {
+        float center = (float)(base_left + DOCK_GAP + i * (DOCK_ICON + DOCK_GAP) + DOCK_ICON / 2);
+        float distance = fabsf((float)mouse_x - center);
+        float closeness = mouse_near_dock() && distance < DOCK_REACH ? 1 - distance / DOCK_REACH : 0;
+        sizes[i] = DOCK_ICON + (int)((DOCK_MAX - DOCK_ICON) * closeness * closeness);
+        total += sizes[i] + DOCK_GAP;
+    }
+    int left = (screen.width - total) / 2;
+    int x = left + DOCK_GAP;
+    for (int i = 0; i < DOCK_COUNT; i++) {
+        lefts[i] = x;
+        x += sizes[i] + DOCK_GAP;
+    }
+    return total;
 }
 
 static const struct icon *dock_icon(int index)
 {
-    static const struct icon *const icons[] = { &app_files, &app_terminal, &app_browser, &app_settings, &app_about };
+    static const struct icon *const icons[] = { &dock_files, &dock_terminal, &dock_browser,
+                                                &dock_notes, &dock_settings, &dock_about };
     return icons[index];
 }
 
-static bool browser_open(void)
+static bool app_open(const char *title)
 {
     for (int i = BUILTIN_COUNT; i < MAX_WINDOWS; i++)
-        if (windows[i].used)
+        if (windows[i].used && !strcmp(windows[i].title, title))
             return true;
     return false;
 }
@@ -492,50 +690,76 @@ static bool browser_open(void)
 static bool dock_running(int index)
 {
     if (index == DOCK_BROWSER)
-        return browser_open();
-    static const int slots[] = { WINDOW_FILES, WINDOW_TERMINAL, 0, WINDOW_SETTINGS, WINDOW_ABOUT };
+        return app_open("Browser");
+    if (index == DOCK_NOTES)
+        return app_open("Notes");
+    static const int slots[] = { WINDOW_FILES, WINDOW_TERMINAL, 0, 0, WINDOW_SETTINGS, WINDOW_ABOUT };
     return windows[slots[index]].visible;
 }
 
 static int dock_hover(void)
 {
-    if (mouse_y < dock_top() || mouse_y >= dock_top() + DOCK_HEIGHT)
+    if (!mouse_near_dock())
         return -1;
+    int sizes[DOCK_COUNT], lefts[DOCK_COUNT];
+    dock_layout(sizes, lefts);
     for (int i = 0; i < DOCK_COUNT; i++)
-        if (mouse_x >= dock_item_x(i) - DOCK_GAP / 2 && mouse_x < dock_item_x(i) + DOCK_ICON + DOCK_GAP / 2)
+        if (mouse_x >= lefts[i] - DOCK_GAP / 2 && mouse_x < lefts[i] + sizes[i] + DOCK_GAP / 2 &&
+            mouse_y >= screen.height - DOCK_BOTTOM - 10 - sizes[i] - 8)
             return i;
     return -1;
 }
 
-static void draw_tooltip(int index)
+static int bounce_offset(int index)
+{
+    uint64_t elapsed = uptime_ms() - bounce_start[index];
+    if (!bounce_start[index] || elapsed >= BOUNCE_MS)
+        return 0;
+    float t = (float)elapsed / BOUNCE_MS;
+    return (int)(26 * fabsf(sinf(t * 3.14159265f * 3)) * (1 - t));
+}
+
+static bool dock_bouncing(void)
+{
+    for (int i = 0; i < DOCK_COUNT; i++)
+        if (bounce_offset(i) || (bounce_start[i] && uptime_ms() - bounce_start[i] < BOUNCE_MS))
+            return true;
+    return false;
+}
+
+static void draw_tooltip(int index, int center, int icon_top)
 {
     const char *label = dock_labels[index];
-    int w = ui_text_width(&face_ui, label) + 20;
-    int x = dock_item_x(index) + DOCK_ICON / 2 - w / 2;
-    int y = dock_top() - 34;
-    ui_shadow(&screen, x, y, w, 24, 7, 8, 60, 2);
-    ui_round_tint(&screen, x, y, w, 24, 7, 0xf6f6f8, 235);
-    ui_round_frame(&screen, x, y, w, 24, 7, 0xc8c8cc);
-    ui_text(&screen, x + 10, y + 4, label, &face_ui, 0x1d1d1f);
+    int w = ui_text_width(&face_ui, label) + 22;
+    int x = center - w / 2;
+    int y = icon_top - 34;
+    ui_shadow(&screen, x, y, w, 26, 8, 10, 70, 2);
+    ui_round_tint(&screen, x, y, w, 26, 8, 0x1f1f23, 215);
+    ui_text(&screen, x + 11, y + 5, label, &face_ui, 0xf5f5f7);
 }
 
 static void draw_dock(void)
 {
-    int x = dock_left();
+    int sizes[DOCK_COUNT], lefts[DOCK_COUNT];
+    int width = dock_layout(sizes, lefts);
+    int x = (screen.width - width) / 2;
     int y = dock_top();
-    ui_shadow(&screen, x, y, dock_width(), DOCK_HEIGHT, 18, 20, 70, 4);
-    ui_round_tint(&screen, x, y, dock_width(), DOCK_HEIGHT, 18, 0xffffff, 90);
-    ui_round_frame(&screen, x, y, dock_width(), DOCK_HEIGHT, 18, 0xdadae6);
+    ui_shadow(&screen, x, y, width, DOCK_HEIGHT, 22, 24, 90, 6);
+    ui_round_tint(&screen, x, y, width, DOCK_HEIGHT, 22, 0xffffff, 70);
+    ui_round_tint(&screen, x + 1, y + 1, width - 2, DOCK_HEIGHT / 2, 21, 0xffffff, 40);
+    ui_round_frame(&screen, x, y, width, DOCK_HEIGHT, 22, 0xe6e6ee);
     int hover = dock_hover();
+    int baseline = y + DOCK_HEIGHT - 10;
     for (int i = 0; i < DOCK_COUNT; i++) {
-        const struct icon *icon = dock_icon(i);
-        int lift = i == hover ? 4 : 0;
-        ui_icon(&screen, dock_item_x(i) - DOCK_PAD, y + 3 - lift, icon, 0);
-        if (dock_running(i))
-            ui_circle(&screen, dock_item_x(i) + DOCK_ICON / 2 - 2, y + DOCK_HEIGHT - 7, 4, 0x1d1d1f);
+        int top = baseline - sizes[i] - bounce_offset(i);
+        ui_icon_scaled(&screen, lefts[i], top, sizes[i], dock_icon(i));
+        if (dock_running(i)) {
+            ui_circle(&screen, lefts[i] + sizes[i] / 2 - 3, y + DOCK_HEIGHT - 7, 6, 0x101012);
+            ui_circle(&screen, lefts[i] + sizes[i] / 2 - 2, y + DOCK_HEIGHT - 6, 4, 0xf5f5f7);
+        }
     }
     if (hover >= 0)
-        draw_tooltip(hover);
+        draw_tooltip(hover, lefts[hover] + sizes[hover] / 2, baseline - sizes[hover] - bounce_offset(hover));
 }
 
 static void cursor_rect(int *x, int *y, int *w, int *h)
@@ -698,6 +922,11 @@ static void open_browser(void)
 
 static void click_dock(int index)
 {
+    bounce_start[index] = uptime_ms();
+    if (index == DOCK_NOTES) {
+        spawn("bin/edit", "edit");
+        return;
+    }
     if (index == DOCK_FILES)
         toggle_builtin(WINDOW_FILES);
     else if (index == DOCK_TERMINAL)
@@ -780,6 +1009,7 @@ static void click_windows(int buttons)
         dragging = window;
         drag_dx = mouse_x - window->x;
         drag_dy = mouse_y - window->y;
+        start_wobble(window);
     } else if (window->app) {
         captured = window;
         send_mouse(window, buttons, 0);
@@ -793,8 +1023,10 @@ static bool mouse_needs_render(bool pressed, bool released, const struct flint_e
     int hover = session_active() ? dock_hover() : -1;
     bool hover_changed = hover != last_hover;
     last_hover = hover;
+    bool was_near = near_dock;
+    near_dock = session_active() && mouse_near_dock();
     return pressed || released || event->wheel || dragging || captured || hover_changed || menu_open ||
-           (event->buttons & MOUSE_LEFT);
+           near_dock || was_near || (event->buttons & MOUSE_LEFT);
 }
 
 static void click_desktop(int buttons)
@@ -837,6 +1069,7 @@ static void handle_mouse(const struct flint_event *event)
     if (released) {
         dragging = 0;
         captured = 0;
+        wobble.grabbed = false;
     }
     if (event->wheel && session_active()) {
         struct window *window = window_at_cursor();
@@ -903,6 +1136,9 @@ static void pump_console(uint64_t *position)
 
 static void tick(uint64_t *last_blink)
 {
+    wobble_tick();
+    if (dock_bouncing())
+        dirty = true;
     uint64_t blink = uptime_ms() / 500;
     int minute = (int)(unix_time() / 60 % 1440);
     if (minute != last_minute) {
