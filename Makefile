@@ -35,7 +35,7 @@ KERNEL_SOURCES := $(wildcard kernel/*.c)
 USER_LIB_SOURCES := user/lib.c user/libc.c user/math.c user/terminal.c user/shell.c user/ui.c
 WEB_SOURCES := user/url.c user/http.c user/html.c user/css.c user/image.c user/accounts.c user/session.c \
 	user/settings.c user/wallpaper.c user/clock.c user/update.c user/store.c
-PROGRAMS := desktop fetch hello crash web browser edit view
+PROGRAMS := desktop fetch hello crash web browser edit view music
 WEB_PROGRAMS := web browser desktop view
 
 ASSETS_C := $(BUILD)/assets.c
@@ -176,10 +176,12 @@ $(addprefix $(BUILD)/rootfs/bin/,$(WEB_PROGRAMS)): $(BUILD)/rootfs/bin/%: $(BUIL
 	$(LD) -nostdlib -static -z max-page-size=0x1000 -T user/linker.ld $< $(BUILD)/libweb.a $(BUILD)/libbearssl.a \
 		$(BUILD)/libwebpdec.a $(BUILD)/libflint.a -o $@
 
-$(BUILD)/initrd.tar: $(PROGRAM_BINARIES) $(ROOTFS_FILES) assets/wallpaper-stars.jpg $(BUILD)/flint.elf limine.conf LICENSE
+$(BUILD)/initrd.tar: $(PROGRAM_BINARIES) $(ROOTFS_FILES) assets/wallpaper-stars.jpg $(BUILD)/flint.elf limine.conf LICENSE tools/mkchime.py
 	cp $(ROOTFS_FILES) $(BUILD)/rootfs/
 	mkdir -p $(BUILD)/rootfs/wallpapers $(BUILD)/rootfs/system
 	cp assets/wallpaper-stars.jpg $(BUILD)/rootfs/wallpapers/stars.jpg
+	mkdir -p $(BUILD)/rootfs/sounds
+	$(PYTHON) tools/mkchime.py $(BUILD)/rootfs/sounds/chime.wav
 	cp $(BUILD)/flint.elf $(BUILD)/rootfs/system/kernel.elf
 	cp limine.conf $(BUILD)/rootfs/system/limine.conf
 	cp LICENSE $(BUILD)/rootfs/system/license.txt
@@ -193,7 +195,7 @@ $(LAPTOP): $(BUILD)/flint.elf $(BUILD)/initrd.tar limine/limine.h tools/laptop/i
 	cd $(BUILD) && $(PYTHON) -m zipfile -c ../$@ flint-laptop
 
 $(UPDATE): $(BUILD)/initrd.tar
-	tar --format=ustar -cf $@ -C $(BUILD)/rootfs ./bin ./system/version.txt ./system/license.txt ./readme.txt
+	tar --format=ustar -cf $@ -C $(BUILD)/rootfs ./bin ./sounds ./system/version.txt ./system/license.txt ./readme.txt
 
 $(ISO): $(BUILD)/flint.elf $(BUILD)/initrd.tar limine.conf limine/limine.h
 	rm -rf $(BUILD)/iso

@@ -67,6 +67,11 @@ int open_file(const char *path)
     if (length > 4 && !strcmp(path + length - 4, ".app"))
         return spawn(path, path);
     char args[FLINT_NAME_MAX + 16];
+    if (length > 4 && (path[length - 4] == '.') && (path[length - 3] | 32) == 'w' && (path[length - 2] | 32) == 'a' &&
+        (path[length - 1] | 32) == 'v') {
+        format(args, sizeof(args), "music %s", path);
+        return spawn("bin/music", args);
+    }
     if (!strncmp(path, "bin/", 4)) {
         format(args, sizeof(args), "%s", path + 4);
         return spawn(path, args);
@@ -97,6 +102,21 @@ void cpu_name(char *name, size_t size)
 int device_list(char (*names)[FLINT_DEVICE_NAME], int max)
 {
     return (int)syscall2(SYS_DEVICES, names, max);
+}
+
+long audio_write(const void *data, size_t length)
+{
+    return syscall3(SYS_AUDIO, AUDIO_WRITE, data, length);
+}
+
+long audio_pending(void)
+{
+    return syscall1(SYS_AUDIO, AUDIO_PENDING);
+}
+
+void audio_stop(void)
+{
+    syscall1(SYS_AUDIO, AUDIO_STOP);
 }
 
 void power(enum flint_power action)

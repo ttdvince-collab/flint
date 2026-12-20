@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 
-#define FLINT_VERSION "0.5.0"
+#define FLINT_VERSION "0.6.0"
 
 enum flint_syscall {
     SYS_EXIT,
@@ -43,6 +43,7 @@ enum flint_syscall {
     SYS_WIN_BLIT,
     SYS_DEVICES,
     SYS_POWER,
+    SYS_AUDIO,
     SYS_COUNT
 };
 
@@ -71,6 +72,8 @@ struct flint_net_info {
 #define FLINT_O_CREATE 1
 
 #define FLINT_DEVICE_NAME 64
+
+enum flint_audio { AUDIO_WRITE, AUDIO_PENDING, AUDIO_STOP };
 
 enum flint_power {
     POWER_REBOOT,

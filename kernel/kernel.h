@@ -133,6 +133,11 @@ struct file_node {
 
 void fs_init(const void *archive, size_t size);
 void update_apply(void);
+void hda_init(void);
+int64_t hda_write(const uint8_t *data, size_t length);
+int64_t hda_pending(void);
+void hda_stop(void);
+bool hda_present(void);
 struct file_node *fs_find(const char *name);
 struct file_node *fs_create(const char *name);
 bool fs_unlink(const char *name);

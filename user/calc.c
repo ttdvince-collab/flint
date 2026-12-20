@@ -1,7 +1,7 @@
 #include "ui.h"
 
 #define WIDTH 280
-#define HEIGHT 400
+#define HEIGHT 456
 #define DISPLAY 110
 #define KEY_SIZE 62
 #define GAP 6

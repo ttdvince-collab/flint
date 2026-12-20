@@ -36,6 +36,7 @@ into bitmaps at build time.
 | Processes | ELF64 loader, preemptive round-robin scheduler, ring 3 with per-process kernel stacks and saved FPU/SSE state, sleep, wait, exit, command-line arguments, faulting processes are killed without stopping the kernel |
 | Syscalls | `int 0x80`: files, processes, clock, randomness, memory, framebuffer, input, console, system info, DNS, TCP and app windows |
 | Filesystem | in-memory filesystem loaded from a USTAR initrd, plus `disk/` for files on a FAT32 volume labeled FLINT: they load at boot and are written back when a program closes them |
+| Sound | Intel High Definition Audio controllers (the codec path is set up from its widget graph), 44.1 kHz stereo 16-bit output, and a Music app that plays WAV files |
 | Network | Intel e1000 and e1000e family (82540 through I219), Realtek RTL8111/8168/8169, Ethernet, ARP, IPv4, UDP, DHCP client, DNS resolver, TCP client with retransmission |
 | Web | HTTP/1.1 and HTTPS (TLS 1.2 through BearSSL, certificates checked against the Mozilla roots), kept-alive connections, gzip, redirects, chunked transfers, GET and POST forms, an HTML layout engine with proportional fonts, links, headings, lists, code, tables, PNG/JPEG/GIF/BMP/SVG/WebP images including inline SVG, and a CSS engine with variables, `clamp()`, `vw` units, modern media queries such as `(width>=1012px)`, colors, gradients, font sizes and weights, alignment, margins, padding, centered page widths, borders, side-by-side flex and grid columns (`grid-template-columns`, `grid-column`, named `grid-template-areas`), closed `<details>` menus and visually hidden elements |
 | Desktop | userspace compositor with anti-aliased Inter and JetBrains Mono text, rounded windows with soft shadows, close, minimize and zoom buttons, a translucent menu bar with the date, network address and an account menu, a magnifying dock with macOS-style icons drawn in Photopea and launch bounce, wobbly windows that bend while you drag them, a terminal with ANSI colors and UTF-8, Files (with Home, Applications, System and Disk places), Notes (a text editor), Preview (an image viewer), Settings and About. Nothing opens by itself at startup, and moving the mouse only redraws the cursor |
@@ -124,6 +125,14 @@ Settings > General has three more parts:
 - Factory Reset erases every account, setting and file on the FLINT disk and restarts.
 - Time Zone, with Detect to ask the network again, and 24-Hour Time (clocks show 12-hour AM/PM time unless you turn it on).
 
+Settings > App Store lists the apps in `store/apps.txt` on GitHub (a Calculator and Snake for
+now). Install downloads the app from the repository onto the FLINT disk as `<name>.app`; it then
+shows up in Files under Applications, and Open and Remove are in the App Store.
+
+The Music app (type `music`, or open a `.wav` file from Files) plays 8-bit and 16-bit WAV files
+at any sample rate through an Intel HD Audio card. `sounds/chime.wav` is a short test sound. In
+QEMU add `-audiodev dsound,id=snd -device intel-hda -device hda-duplex,audiodev=snd` on Windows.
+
 In the browser, right-click a picture to save it to the FLINT disk. Saved pictures appear first
 among the account photos in Settings > Account.
 
@@ -155,6 +164,23 @@ To keep files, format a USB stick or a spare partition as FAT32 with the volume 
 (on Windows: right-click the drive, Format, FAT32, label FLINT). flint only ever writes to a
 volume with that label, so other disks and partitions are never touched. Plug USB sticks in
 before booting.
+
+### Without a USB stick (Windows laptops)
+
+`make laptop` builds `flint-laptop.zip`. Unzip it on the laptop, open PowerShell as
+administrator in that folder and run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+It copies Limine, the kernel and the initrd into `\EFI\limine\` on the EFI system partition
+(about 16 MB) and adds a "flint" entry to the firmware boot menu with `bcdedit`. Nothing else on
+the disk changes and Windows still starts by default; pick flint from the boot menu (often F12,
+F9 or Esc). Turn off Secure Boot first. `uninstall.ps1` removes the entry and the files. On a
+laptop without a FLINT volume, accounts and files last until shutdown. The kit boots in QEMU from
+an EFI partition laid out the same way, but it has not been tried on a real laptop yet; Wi-Fi
+cards and I2C touchpads have no drivers, so plan on a USB mouse and a cable for the network.
 
 ## Layout
 

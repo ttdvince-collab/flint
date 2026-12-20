@@ -102,6 +102,7 @@ void kmain(void)
     storage_init();
     update_apply();
     net_init();
+    hda_init();
     proc_init();
     int pid = proc_spawn("bin/desktop", "");
     if (pid < 0)

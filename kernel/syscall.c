@@ -326,6 +326,22 @@ static int64_t sys_devices(uint64_t address, int max)
     return device_list((char (*)[FLINT_DEVICE_NAME])address, max);
 }
 
+static int64_t sys_audio(int op, uint64_t buffer, size_t length)
+{
+    if (op == AUDIO_WRITE) {
+        if (!user_range(buffer, length))
+            return -1;
+        return hda_write((const uint8_t *)buffer, length);
+    }
+    if (op == AUDIO_PENDING)
+        return hda_pending();
+    if (op == AUDIO_STOP) {
+        hda_stop();
+        return 0;
+    }
+    return -1;
+}
+
 static int64_t sys_power(int action)
 {
     kprintf("flint: %s\n", action == POWER_OFF ? "powering off" : "rebooting");
@@ -414,6 +430,8 @@ static int64_t invoke(struct interrupt_frame *f)
         return sys_devices(f->rdi, (int)f->rsi);
     case SYS_POWER:
         return sys_power((int)f->rdi);
+    case SYS_AUDIO:
+        return sys_audio((int)f->rdi, f->rsi, f->rdx);
     default:
         return -1;
     }
