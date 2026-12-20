@@ -20,6 +20,7 @@ extern int mouse_x;
 extern int mouse_y;
 
 void desktop_redraw(void);
+void desktop_present_now(void);
 void desktop_after_login(void);
 void desktop_close_apps(void);
 
@@ -43,6 +44,22 @@ bool session_save(void);
 bool session_add(const char *name, const char *password, char *message, size_t size);
 void session_remove(int index);
 void draw_avatar(struct surface *s, int x, int y, int size, const struct account *account);
+
+uint64_t local_time(void);
+void timezone_text(char *out, size_t size);
+void timezone_step(int direction);
+void timezone_set(int minutes, const char *name);
+void timezone_reload(void);
+bool timezone_detect(void);
+
+int update_refresh(char *status, size_t size);
+void update_step(int direction);
+void update_choice_text(char *out, size_t size);
+int update_install(char *status, size_t size, bool force);
+bool update_ready(void);
+bool update_installed(char *version, size_t size);
+void update_remove(char *status, size_t size);
+void factory_reset(void);
 
 void settings_open(void);
 void settings_draw(int x, int y, int w, int h);

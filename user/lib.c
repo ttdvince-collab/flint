@@ -42,7 +42,7 @@ static void cpuid(uint32_t leaf, uint32_t out[4])
 
 bool image_file(const char *name)
 {
-    static const char *const extensions[] = { ".jpg", ".jpeg", ".png", ".gif", ".bmp" };
+    static const char *const extensions[] = { ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".svg" };
     size_t length = strlen(name);
     if (!strncmp(name, "bin/", 4))
         return false;

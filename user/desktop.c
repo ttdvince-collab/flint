@@ -661,7 +661,7 @@ static void draw_window(struct window *window, bool focused)
 
 static void format_clock(char *text, size_t size)
 {
-    uint64_t now = unix_time();
+    uint64_t now = local_time();
     int64_t days = (int64_t)(now / 86400);
     int seconds = (int)(now % 86400);
     int64_t z = days + 719468;
@@ -921,6 +921,11 @@ static void render(void)
     fb_present(screen.pixels, 0, 0, screen.width, screen.height);
 }
 
+void desktop_present_now(void)
+{
+    render();
+}
+
 static bool inside(int x, int y, int w, int h)
 {
     return mouse_x >= x && mouse_x < x + w && mouse_y >= y && mouse_y < y + h;
@@ -1142,7 +1147,13 @@ static void handle_mouse(const struct flint_event *event)
     mouse_y = mouse_y < 0 ? 0 : mouse_y >= screen.height ? screen.height - 1 : mouse_y;
     bool pressed = (event->buttons & MOUSE_LEFT) && !(mouse_buttons & MOUSE_LEFT);
     bool released = !(event->buttons & MOUSE_LEFT) && (mouse_buttons & MOUSE_LEFT);
+    bool right_changed = (event->buttons ^ mouse_buttons) & MOUSE_RIGHT;
     mouse_buttons = event->buttons;
+    if (right_changed && session_active()) {
+        struct window *window = window_at_cursor();
+        if (window && window->app && mouse_y >= window->y + TITLE_HEIGHT)
+            send_mouse(window, event->buttons, 0);
+    }
     if (mouse_needs_render(pressed, released, event))
         dirty = true;
     else
@@ -1230,7 +1241,7 @@ static void tick(uint64_t *last_blink)
     if (dock_bouncing())
         dirty = true;
     uint64_t blink = uptime_ms() / 500;
-    int minute = (int)(unix_time() / 60 % 1440);
+    int minute = (int)(local_time() / 60 % 1440);
     if (minute != last_minute) {
         last_minute = minute;
         dirty = true;

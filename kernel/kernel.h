@@ -132,6 +132,7 @@ struct file_node {
 };
 
 void fs_init(const void *archive, size_t size);
+void update_apply(void);
 struct file_node *fs_find(const char *name);
 struct file_node *fs_create(const char *name);
 bool fs_unlink(const char *name);

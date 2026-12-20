@@ -17,8 +17,9 @@ memory management, the network stack and the desktop are flint's own code. Linux
 the build machine that runs the compiler, the way a workshop is not part of the table built
 in it. A few outside projects end up inside the image, all fetched by `make` and none of them
 a kernel: the Limine bootloader, the BearSSL library that the browser uses for TLS, stb_image
-for PNG, JPEG, GIF and BMP, nanosvg for SVG and libwebp's decoder for WebP. The app icons
-are Microsoft's Fluent Emoji (see Credits). The Inter and JetBrains Mono fonts are turned
+for PNG, JPEG, GIF and BMP, nanosvg for SVG and libwebp's decoder for WebP. The dock icons
+were drawn for flint in Photopea (`assets/dock/`); the small file icons are Microsoft's Fluent Emoji
+(see Credits). The Inter and JetBrains Mono fonts are turned
 into bitmaps at build time.
 
 ## What it does
@@ -37,9 +38,9 @@ into bitmaps at build time.
 | Filesystem | in-memory filesystem loaded from a USTAR initrd, plus `disk/` for files on a FAT32 volume labeled FLINT: they load at boot and are written back when a program closes them |
 | Network | Intel e1000 and e1000e family (82540 through I219), Realtek RTL8111/8168/8169, Ethernet, ARP, IPv4, UDP, DHCP client, DNS resolver, TCP client with retransmission |
 | Web | HTTP/1.1 and HTTPS (TLS 1.2 through BearSSL, certificates checked against the Mozilla roots), kept-alive connections, gzip, redirects, chunked transfers, GET and POST forms, an HTML layout engine with proportional fonts, links, headings, lists, code, tables, PNG/JPEG/GIF/BMP/SVG/WebP images including inline SVG, and a CSS engine with variables, `clamp()`, `vw` units, modern media queries such as `(width>=1012px)`, colors, gradients, font sizes and weights, alignment, margins, padding, centered page widths, borders, side-by-side flex and grid columns (`grid-template-columns`, `grid-column`, named `grid-template-areas`), closed `<details>` menus and visually hidden elements |
-| Desktop | userspace compositor with anti-aliased Inter and JetBrains Mono text, rounded windows with soft shadows, close, minimize and zoom buttons, a translucent menu bar with the date, network address and an account menu, a magnifying dock with Fluent Emoji icons and launch bounce, wobbly windows that bend while you drag them, a terminal with ANSI colors and UTF-8, Files (with Home, Applications, System and Disk places), Notes (a text editor), Preview (an image viewer), Settings and About. Nothing opens by itself at startup, and moving the mouse only redraws the cursor |
+| Desktop | userspace compositor with anti-aliased Inter and JetBrains Mono text, rounded windows with soft shadows, close, minimize and zoom buttons, a translucent menu bar with the date, network address and an account menu, a magnifying dock with macOS-style icons drawn in Photopea and launch bounce, wobbly windows that bend while you drag them, a terminal with ANSI colors and UTF-8, Files (with Home, Applications, System and Disk places), Notes (a text editor), Preview (an image viewer), Settings and About. Nothing opens by itself at startup, and moving the mouse only redraws the cursor |
 | Accounts | first-run setup and a login screen, passwords stored as salted SHA-256 (2000 rounds), several accounts, account photos from any picture in your files, renaming, changing passwords, lock screen and log out |
-| Settings | account, users and wallpaper pages; the wallpaper can be the star photo, a gradient or any picture in your files |
+| Settings | General (time zone, software update, factory reset), account, users and wallpaper pages; the wallpaper and the account photo can be any picture in your files, including pictures saved from the browser |
 | Programs | `browser` (a windowed web browser), `web` (fetch a page into the terminal), `fetch` (system info next to an ASCII flint logo), `hello`, `crash` |
 
 ## Building
@@ -107,6 +108,24 @@ crash                run a program that faults, to see the kernel survive it
 On first boot flint asks you to create an account. With a FLINT disk the account is saved and
 flint shows a login screen on the next boot. Click your name in the menu bar for Settings, Lock
 Screen, Log Out, Restart and Shut Down.
+
+Setup also picks your time zone. Once the network is up flint asks ip-api.com which time zone
+your connection is in (this sends your IP address to that service); you can also pick one with the
+arrows, here or later in Settings > General.
+
+Settings > General has three more parts:
+
+- Software Update. Check lists the flint releases on GitHub, newer and older ones. Install
+  downloads that release's `flint-update.tar` onto the FLINT disk, and at the next boot the kernel
+  installs its apps, desktop and browser. Releases state a minimum amount of memory; on a device
+  with less, flint warns that it may lag and asks you to press Install Anyway. You can go back to
+  an older release the same way, or press Use the Boot Disk Version to drop the update. An update
+  replaces everything except the kernel, which only changes with a new ISO.
+- Factory Reset erases every account, setting and file on the FLINT disk and restarts.
+- Time Zone, with Detect to ask the network again.
+
+In the browser, right-click a picture to save it to the FLINT disk. Saved pictures appear first
+among the account photos in Settings > Account.
 
 The Files sidebar switches between Home, Applications (`bin/`), System (`system/`: the kernel, the boot
 configuration and the license) and Disk (`disk/`), and the mouse wheel scrolls the list. Click a file to open it: text opens in Notes, pictures in Preview, and
@@ -215,8 +234,10 @@ full speed), and machines with more than one xHCI controller.
 
 ## Credits
 
-- App icons: [Fluent Emoji](https://github.com/microsoft/fluentui-emoji) 3D set, copyright
+- Dock icons: drawn for flint in Photopea; the About icon uses the flint cat logo.
+- File icons: [Fluent Emoji](https://github.com/microsoft/fluentui-emoji) 3D set, copyright
   Microsoft Corporation, MIT license.
+- Time zone detection: [ip-api.com](https://ip-api.com) (free endpoint, no account).
 - [Limine](https://github.com/limine-bootloader/limine) bootloader, BSD 2-clause.
 - [BearSSL](https://bearssl.org), MIT.
 - [stb_image](https://github.com/nothings/stb), public domain.

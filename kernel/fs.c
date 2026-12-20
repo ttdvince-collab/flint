@@ -23,8 +23,11 @@ void fs_init(const void *archive, size_t size)
             name += 2;
         if ((type == '0' || type == 0) && name[0] && cursor + 512 + length <= end) {
             struct file_node *node = fs_create(name);
-            if (node)
+            if (node) {
+                fs_truncate(node);
                 fs_write(node, 0, cursor + 512, length);
+                node->dirty = false;
+            }
         }
         cursor += 512 + ((length + 511) & ~(size_t)511);
     }

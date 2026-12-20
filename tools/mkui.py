@@ -181,6 +181,11 @@ def fluent(icons_dir, name, size):
     return image.resize((size, size), Image.LANCZOS).convert("RGBA")
 
 
+def photopea_icon(path, size):
+    image = Image.open(path).convert("RGBa")
+    return image.resize((size, size), Image.LANCZOS).convert("RGBA")
+
+
 def emit_icon(out, name, image):
     if image.mode == "L":
         data, channels = image.tobytes(), 1
@@ -202,14 +207,11 @@ def main():
     emit_icon(out, "icon_lock", stroke_icon(11, lock_icon))
     emit_icon(out, "icon_plus", stroke_icon(14, plus_icon))
     dock = 96
-    emit_icon(out, "dock_files", fluent(icons_dir, "file_folder", dock))
-    emit_icon(out, "dock_terminal", fluent(icons_dir, "desktop_computer", dock))
-    emit_icon(out, "dock_browser", fluent(icons_dir, "globe_with_meridians", dock))
-    emit_icon(out, "dock_settings", fluent(icons_dir, "gear", dock))
-    emit_icon(out, "dock_notes", fluent(icons_dir, "memo", dock))
+    dock_dir = "assets/dock"
+    for name in ("files", "terminal", "browser", "notes", "settings", "about"):
+        emit_icon(out, f"dock_{name}", photopea_icon(f"{dock_dir}/{name}.png", dock))
     emit_icon(out, "dock_preview", fluent(icons_dir, "framed_picture", dock))
-    emit_icon(out, "dock_about", finish(app_about(dock, logo_path), dock))
-    emit_icon(out, "app_about_large", finish(app_about(96, logo_path), 96))
+    emit_icon(out, "app_about_large", photopea_icon(f"{dock_dir}/about.png", 128))
     emit_icon(out, "icon_file", fluent(icons_dir, "page_facing_up", 20))
     emit_icon(out, "icon_image", fluent(icons_dir, "framed_picture", 20))
     emit_icon(out, "icon_program", fluent(icons_dir, "package", 20))

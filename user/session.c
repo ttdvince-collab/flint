@@ -3,6 +3,7 @@
 #define FIELD_WIDTH 260
 #define SWITCH_SIZE 52
 #define POWER_WIDTH 96
+#define ZONE_ARROW 36
 
 enum session_state { SESSION_SETUP, SESSION_LOGIN, SESSION_ACTIVE };
 enum setup_field { SETUP_NAME, SETUP_PASSWORD, SETUP_CONFIRM, SETUP_FIELDS };
@@ -22,6 +23,9 @@ static int focus;
 static char message[96];
 static struct photo_cache photos[ACCOUNTS_MAX + 8];
 static int photo_count;
+static bool zone_detected;
+static int detect_tries;
+static uint64_t detect_next;
 
 static const uint32_t avatar_colors[] = { 0x3b82f6, 0x8b5cf6, 0xec4899, 0xf97316, 0x10b981, 0x06b6d4, 0xef4444 };
 
@@ -224,7 +228,7 @@ static int power_top(void)
 
 static void draw_clock(void)
 {
-    uint64_t now = unix_time();
+    uint64_t now = local_time();
     int seconds = (int)(now % 86400);
     char time[16];
     format(time, sizeof(time), "%02d:%02d", seconds / 3600, seconds / 60 % 60);
@@ -249,6 +253,32 @@ static void draw_message(int y)
         ui_text_center(&screen, 0, y, screen.width, message, &face_ui_bold, 0xfca5a5);
 }
 
+static void try_detect_zone(void)
+{
+    if (zone_detected || detect_tries >= 3 || uptime_ms() < detect_next)
+        return;
+    struct flint_net_info info;
+    net_info(&info);
+    if (!info.configured)
+        return;
+    detect_tries++;
+    detect_next = uptime_ms() + 5000;
+    zone_detected = timezone_detect();
+}
+
+static void draw_zone_picker(void)
+{
+    int top = field_top(SETUP_FIELDS);
+    int x = center_x(FIELD_WIDTH);
+    ui_button(&screen, x, top, ZONE_ARROW, "\xe2\x80\xb9", false);
+    ui_button(&screen, x + FIELD_WIDTH - ZONE_ARROW, top, ZONE_ARROW, "\xe2\x80\xba", false);
+    char text[64];
+    timezone_text(text, sizeof(text));
+    ui_text_center(&screen, x + ZONE_ARROW, top + 6, FIELD_WIDTH - ZONE_ARROW * 2, text, &face_ui, 0xffffff);
+    const char *hint = zone_detected ? "Time zone detected from your network" : "Pick your time zone with the arrows";
+    ui_text_center(&screen, 0, top + UI_FIELD_HEIGHT + 2, screen.width, hint, &face_small, 0xd1d5db);
+}
+
 static void draw_setup(void)
 {
     ui_text_center(&screen, 0, field_top(0) - 110, screen.width, "Welcome to flint", &face_h1, 0xffffff);
@@ -258,7 +288,8 @@ static void draw_setup(void)
     for (int i = 0; i < SETUP_FIELDS; i++)
         ui_field_draw(&screen, center_x(FIELD_WIDTH), field_top(i), FIELD_WIDTH, &fields[i], placeholders[i],
                       focus == i);
-    int button_top = field_top(SETUP_FIELDS) + 6;
+    draw_zone_picker();
+    int button_top = field_top(SETUP_FIELDS + 1) + 18;
     ui_button(&screen, center_x(FIELD_WIDTH), button_top, FIELD_WIDTH, "Create Account", true);
     if (!accounts_persistent())
         ui_text_center(&screen, 0, button_top + 46, screen.width,
@@ -296,8 +327,10 @@ void session_draw(void)
     wallpaper_draw(&screen);
     ui_tint(&screen, 0, 0, screen.width, screen.height, 0x000000, 110);
     draw_clock();
-    if (state == SESSION_SETUP)
+    if (state == SESSION_SETUP) {
+        try_detect_zone();
         draw_setup();
+    }
     else
         draw_login();
     draw_footer();
@@ -374,7 +407,12 @@ void session_click(void)
         for (int i = 0; i < SETUP_FIELDS; i++)
             if (inside(center_x(FIELD_WIDTH), field_top(i), FIELD_WIDTH, UI_FIELD_HEIGHT))
                 focus = i;
-        if (inside(center_x(FIELD_WIDTH), field_top(SETUP_FIELDS) + 6, FIELD_WIDTH, UI_FIELD_HEIGHT))
+        int zone_top = field_top(SETUP_FIELDS);
+        if (inside(center_x(FIELD_WIDTH), zone_top, ZONE_ARROW, UI_FIELD_HEIGHT))
+            timezone_step(-1);
+        if (inside(center_x(FIELD_WIDTH) + FIELD_WIDTH - ZONE_ARROW, zone_top, ZONE_ARROW, UI_FIELD_HEIGHT))
+            timezone_step(1);
+        if (inside(center_x(FIELD_WIDTH), field_top(SETUP_FIELDS + 1) + 18, FIELD_WIDTH, UI_FIELD_HEIGHT))
             create_account();
         return;
     }

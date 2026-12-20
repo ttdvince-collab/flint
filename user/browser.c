@@ -1028,6 +1028,86 @@ static void handle_key(int key)
         page_key(key);
 }
 
+static const char *image_url_at(int x, int y)
+{
+    const struct line *line = line_at(x, y);
+    if (!line)
+        return 0;
+    const struct run *run = run_at(line, x);
+    if (run && run->image >= 0)
+        return page->images[run->image].url;
+    if (image_hit(line, x))
+        return page->images[line->image].url;
+    return 0;
+}
+
+static const char *image_extension(const char *data, size_t length)
+{
+    const unsigned char *bytes = (const unsigned char *)data;
+    if (length > 8 && bytes[0] == 0x89 && bytes[1] == 'P')
+        return ".png";
+    if (length > 3 && bytes[0] == 0xff && bytes[1] == 0xd8)
+        return ".jpg";
+    if (length > 6 && !strncmp(data, "GIF8", 4))
+        return ".gif";
+    if (length > 12 && !strncmp(data, "RIFF", 4) && !strncmp(data + 8, "WEBP", 4))
+        return ".webp";
+    if (length > 2 && bytes[0] == 'B' && bytes[1] == 'M')
+        return ".bmp";
+    return ".svg";
+}
+
+static void image_name(const char *url, const char *extension, char *out, size_t size)
+{
+    const char *start = url;
+    const char *end = url;
+    for (const char *p = url; *p && *p != '?' && *p != '#'; p++) {
+        if (*p == '/')
+            start = p + 1;
+        end = p + 1;
+    }
+    char base[40];
+    size_t used = 0;
+    for (const char *p = start; p < end && used + 1 < sizeof(base); p++) {
+        char c = *p;
+        bool keep = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
+        if (c == '.')
+            break;
+        base[used++] = keep ? c : '-';
+    }
+    base[used] = 0;
+    struct flint_sysinfo info;
+    sysinfo(&info);
+    format(out, size, "%s%s%s", info.disk_mounted ? "disk/" : "", used ? base : "picture", extension);
+}
+
+static void save_image(int x, int y)
+{
+    const char *url = image_url_at(x, y);
+    if (!url) {
+        set_status("Right-click a picture to save it");
+        return;
+    }
+    set_status("Saving picture...");
+    present();
+    struct http_result result;
+    if (!http_fetch(url, &result, 0, 0)) {
+        set_status("Could not save: %s", result.error);
+        return;
+    }
+    char name[FLINT_NAME_MAX];
+    image_name(url, image_extension(result.body, result.body_length), name, sizeof(name));
+    int fd = result.status == 200 ? open(name, FLINT_O_CREATE) : -1;
+    bool ok = fd >= 0 && write(fd, result.body, result.body_length) == (long)result.body_length;
+    if (fd >= 0)
+        close(fd);
+    http_result_free(&result);
+    if (ok)
+        set_status("Saved %s, pick it in Settings > Account", name);
+    else
+        set_status("Could not save the picture");
+}
+
 static void handle_event(const struct flint_event *event)
 {
     if (event->type == EVENT_CLOSE) {
@@ -1040,9 +1120,12 @@ static void handle_event(const struct flint_event *event)
         if (event->wheel)
             scroll_by(event->wheel * 60);
         bool pressed = (event->buttons & MOUSE_LEFT) && !(buttons_down & MOUSE_LEFT);
+        bool right = (event->buttons & MOUSE_RIGHT) && !(buttons_down & MOUSE_RIGHT);
         buttons_down = event->buttons;
         if (pressed)
             click(event->x, event->y);
+        else if (right)
+            save_image(event->x, event->y);
     }
 }
 

@@ -9,6 +9,8 @@
 #define MAX_LFN 20
 #define FILE_LIMIT (8u << 20)
 #define TOTAL_LIMIT (24u << 20)
+#define UPDATE_LIMIT (48u << 20)
+#define UPDATE_FILE "update.tar"
 #define PREFIX "disk/"
 
 struct position {
@@ -567,8 +569,9 @@ struct loader {
 static bool load_file(const struct entry *entry, void *context)
 {
     struct loader *loader = context;
-    if ((entry->attributes & ATTR_DIRECTORY) || entry->size > FILE_LIMIT ||
-        loader->total + entry->size > TOTAL_LIMIT || strlen(entry->name) + sizeof(PREFIX) > FLINT_NAME_MAX)
+    bool update = !strcmp(entry->name, UPDATE_FILE);
+    if ((entry->attributes & ATTR_DIRECTORY) || entry->size > (update ? UPDATE_LIMIT : FILE_LIMIT) ||
+        (!update && loader->total + entry->size > TOTAL_LIMIT) || strlen(entry->name) + sizeof(PREFIX) > FLINT_NAME_MAX)
         return true;
     char path[FLINT_NAME_MAX];
     format(path, sizeof(path), PREFIX "%s", entry->name);
@@ -593,7 +596,7 @@ static bool load_file(const struct entry *entry, void *context)
     fs_write(node, 0, data, offset);
     node->dirty = false;
     kfree(data);
-    loader->total += offset;
+    loader->total += update ? 0 : offset;
     loader->count++;
     return true;
 }

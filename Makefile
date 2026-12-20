@@ -34,7 +34,7 @@ COMMON_SOURCES := $(wildcard common/*.c)
 KERNEL_SOURCES := $(wildcard kernel/*.c)
 USER_LIB_SOURCES := user/lib.c user/libc.c user/math.c user/terminal.c user/shell.c user/ui.c
 WEB_SOURCES := user/url.c user/http.c user/html.c user/css.c user/image.c user/accounts.c user/session.c \
-	user/settings.c user/wallpaper.c
+	user/settings.c user/wallpaper.c user/clock.c user/update.c
 PROGRAMS := desktop fetch hello crash web browser edit view
 WEB_PROGRAMS := web browser desktop view
 
@@ -49,9 +49,14 @@ WEB_OBJECTS := $(patsubst %.c,$(BUILD)/user/%.o,$(WEB_SOURCES)) $(BUILD)/user/tr
 PROGRAM_BINARIES := $(addprefix $(BUILD)/rootfs/bin/,$(PROGRAMS))
 ROOTFS_FILES := $(wildcard rootfs/*)
 
-.PHONY: all run run-uefi clean distclean
+VERSION := $(shell sed -n 's/.*FLINT_VERSION "\(.*\)".*/\1/p' include/flint/abi.h)
+UPDATE := flint-update.tar
+
+.PHONY: all run run-uefi clean distclean update
 
 all: $(ISO)
+
+update: $(UPDATE)
 
 limine/limine.h:
 	rm -rf limine
@@ -65,7 +70,7 @@ $(ASSETS_C): tools/mkassets.py assets/logo.png assets/vinbid.png
 icons/gear_3d.png: tools/fetch_icons.py
 	$(PYTHON) tools/fetch_icons.py icons $(FLUENT_COMMIT)
 
-$(UI_ASSETS_C): tools/mkui.py assets/logo.png assets/vinbid.png icons/gear_3d.png
+$(UI_ASSETS_C): tools/mkui.py assets/logo.png assets/vinbid.png icons/gear_3d.png $(wildcard assets/dock/*.png)
 	mkdir -p $(dir $@)
 	$(PYTHON) tools/mkui.py assets/logo.png assets/vinbid.png icons $@
 
@@ -169,7 +174,11 @@ $(BUILD)/initrd.tar: $(PROGRAM_BINARIES) $(ROOTFS_FILES) assets/wallpaper-stars.
 	cp $(BUILD)/flint.elf $(BUILD)/rootfs/system/kernel.elf
 	cp limine.conf $(BUILD)/rootfs/system/limine.conf
 	cp LICENSE $(BUILD)/rootfs/system/license.txt
+	printf '%s\n' "$(VERSION)" > $(BUILD)/rootfs/system/version.txt
 	tar --format=ustar -cf $@ -C $(BUILD)/rootfs .
+
+$(UPDATE): $(BUILD)/initrd.tar
+	tar --format=ustar -cf $@ -C $(BUILD)/rootfs ./bin ./system/version.txt ./system/license.txt ./readme.txt
 
 $(ISO): $(BUILD)/flint.elf $(BUILD)/initrd.tar limine.conf limine/limine.h
 	rm -rf $(BUILD)/iso

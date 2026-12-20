@@ -8,10 +8,10 @@
 #define THUMB_HEIGHT 99
 #define FIELD_WIDTH 220
 
-enum page { PAGE_ACCOUNT, PAGE_USERS, PAGE_WALLPAPER, PAGE_COUNT };
+enum page { PAGE_GENERAL, PAGE_ACCOUNT, PAGE_USERS, PAGE_WALLPAPER, PAGE_COUNT };
 enum field_id { FIELD_NAME, FIELD_CURRENT, FIELD_NEW, FIELD_ADD_NAME, FIELD_ADD_PASSWORD, FIELD_COUNT };
 
-static const char *const page_names[PAGE_COUNT] = { "Account", "Users", "Wallpaper" };
+static const char *const page_names[PAGE_COUNT] = { "General", "Account", "Users", "Wallpaper" };
 
 static enum page page;
 static struct ui_field fields[FIELD_COUNT];
@@ -23,6 +23,9 @@ static int photo_count;
 static struct wallpaper_choice wallpapers[WALLPAPER_CHOICES];
 static uint32_t *thumbnails[WALLPAPER_CHOICES];
 static int wallpaper_count;
+static char update_status[96] = "Press Check to see the versions on GitHub.";
+static bool override_pending;
+static uint64_t reset_armed;
 
 static void say(bool good, const char *text)
 {
@@ -35,9 +38,13 @@ static void load_photo_choices(void)
     photo_count = 1;
     photo_paths[0][0] = 0;
     char name[FLINT_NAME_MAX];
-    for (int i = 0; photo_count < PHOTO_CHOICES && readdir(i, name, sizeof(name)) >= 0; i++)
-        if (image_file(name))
-            str_copy(photo_paths[photo_count++], name, FLINT_NAME_MAX);
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = 0; photo_count < PHOTO_CHOICES && readdir(i, name, sizeof(name)) >= 0; i++) {
+            bool saved = !strncmp(name, "disk/", 5);
+            if (image_file(name) && saved == (pass == 0))
+                str_copy(photo_paths[photo_count++], name, FLINT_NAME_MAX);
+        }
+    }
 }
 
 static void load_wallpapers(void)
@@ -197,13 +204,117 @@ static void draw_wallpapers(int x, int y)
             "Pictures (.jpg, .png) in your files show up here too.", &face_small, 0x86868b);
 }
 
+static bool hit(int px, int py, int x, int y, int w, int h);
+
+static int general_row(int index)
+{
+    static const int rows[] = { 64, 178, 338 };
+    return rows[index];
+}
+
+static void draw_update(int left, int top)
+{
+    label(left, top, "Software Update");
+    ui_text(&screen, left, top + 24, update_status, &face_small, 0x3a3a3c);
+    char choice[64];
+    update_choice_text(choice, sizeof(choice));
+    ui_button(&screen, left, top + 46, 36, "\xe2\x80\xb9", false);
+    ui_text(&screen, left + 48, top + 52, choice, &face_ui, 0x1d1d1f);
+    ui_button(&screen, left + 250, top + 46, 36, "\xe2\x80\xba", false);
+    ui_button(&screen, left + 298, top + 46, 90, "Check", false);
+    const char *action = update_ready() ? "Restart Now" : override_pending ? "Install Anyway" : "Install";
+    ui_button(&screen, left, top + 90, 140, action, true);
+    char installed[32];
+    if (update_installed(installed, sizeof(installed)))
+        ui_button(&screen, left + 152, top + 90, 236, "Use the Boot Disk Version", false);
+}
+
+static void draw_general(int x, int y, int w)
+{
+    int left = x + content_x();
+    ui_text(&screen, left, y + PAD, "flint " FLINT_VERSION, &face_h2, 0x1d1d1f);
+    ui_text(&screen, left + ui_text_width(&face_h2, "flint " FLINT_VERSION) + 12, y + PAD + 8, "by vinbid",
+            &face_small, 0x86868b);
+    int top = y + general_row(0);
+    label(left, top, "Time Zone");
+    char zone[64];
+    timezone_text(zone, sizeof(zone));
+    ui_button(&screen, left, top + 24, 36, "\xe2\x80\xb9", false);
+    ui_text(&screen, left + 48, top + 30, zone, &face_ui, 0x1d1d1f);
+    ui_button(&screen, left + 250, top + 24, 36, "\xe2\x80\xba", false);
+    ui_button(&screen, left + 298, top + 24, 90, "Detect", false);
+    draw_update(left, y + general_row(1));
+    top = y + general_row(2);
+    label(left, top, "Factory Reset");
+    ui_text(&screen, left, top + 24, "Erases every account, setting and file on the FLINT disk, then restarts.",
+            &face_small, 0x3a3a3c);
+    bool armed = reset_armed && uptime_ms() - reset_armed < 5000;
+    ui_round_rect(&screen, left, top + 46, 190, UI_FIELD_HEIGHT, 8, armed ? 0x991b1b : 0xdc2626);
+    ui_text_center(&screen, left, top + 52, 190, armed ? "Click Again to Erase" : "Erase Everything",
+                   &face_ui_bold, 0xffffff);
+    (void)w;
+}
+
+static void install_selected(void)
+{
+    if (update_ready()) {
+        power(POWER_REBOOT);
+        return;
+    }
+    int result = update_install(update_status, sizeof(update_status), override_pending);
+    override_pending = result < 0;
+}
+
+static void click_update(int x, int y)
+{
+    int top = general_row(1);
+    if (hit(x, y, content_x(), top + 46, 36, UI_FIELD_HEIGHT)) {
+        update_step(-1);
+        override_pending = false;
+    } else if (hit(x, y, content_x() + 250, top + 46, 36, UI_FIELD_HEIGHT)) {
+        update_step(1);
+        override_pending = false;
+    } else if (hit(x, y, content_x() + 298, top + 46, 90, UI_FIELD_HEIGHT)) {
+        str_copy(update_status, "Checking GitHub...", sizeof(update_status));
+        desktop_present_now();
+        update_refresh(update_status, sizeof(update_status));
+        override_pending = false;
+    } else if (hit(x, y, content_x(), top + 90, 140, UI_FIELD_HEIGHT)) {
+        install_selected();
+    } else if (hit(x, y, content_x() + 152, top + 90, 236, UI_FIELD_HEIGHT)) {
+        char installed[32];
+        if (update_installed(installed, sizeof(installed)))
+            update_remove(update_status, sizeof(update_status));
+    }
+}
+
+static void click_general(int x, int y)
+{
+    int top = general_row(0) + 24;
+    if (hit(x, y, content_x(), top, 36, UI_FIELD_HEIGHT))
+        timezone_step(-1);
+    else if (hit(x, y, content_x() + 250, top, 36, UI_FIELD_HEIGHT))
+        timezone_step(1);
+    else if (hit(x, y, content_x() + 298, top, 90, UI_FIELD_HEIGHT))
+        say(timezone_detect(), "Time zone detected");
+    click_update(x, y);
+    if (hit(x, y, content_x(), general_row(2) + 46, 190, UI_FIELD_HEIGHT)) {
+        if (reset_armed && uptime_ms() - reset_armed < 5000)
+            factory_reset();
+        else
+            reset_armed = uptime_ms();
+    }
+}
+
 void settings_draw(int x, int y, int w, int h)
 {
     gfx_fill(&screen, x, y, w, h, 0xffffff);
     draw_sidebar(x, y, h);
     if (!session_user())
         return;
-    if (page == PAGE_ACCOUNT)
+    if (page == PAGE_GENERAL)
+        draw_general(x, y, w);
+    else if (page == PAGE_ACCOUNT)
         draw_account(x, y);
     else if (page == PAGE_USERS)
         draw_users(x, y, w);
@@ -333,7 +444,9 @@ void settings_click(int x, int y)
         }
     }
     focus = -1;
-    if (page == PAGE_ACCOUNT)
+    if (page == PAGE_GENERAL)
+        click_general(x, y);
+    else if (page == PAGE_ACCOUNT)
         click_account(x, y);
     else if (page == PAGE_USERS)
         click_users(x, y, SETTINGS_WIDTH);

@@ -3,7 +3,7 @@
 
 #include "http.h"
 
-#define RESPONSE_LIMIT (8 * 1024 * 1024)
+#define RESPONSE_LIMIT (40 * 1024 * 1024)
 #define IO_TIMEOUT_MS 20000
 #define MAX_REDIRECTS 6
 #define UNIX_EPOCH_DAYS 719528

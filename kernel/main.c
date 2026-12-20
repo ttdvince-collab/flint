@@ -100,6 +100,7 @@ void kmain(void)
     ahci_init();
     nvme_init();
     storage_init();
+    update_apply();
     net_init();
     proc_init();
     int pid = proc_spawn("bin/desktop", "");
