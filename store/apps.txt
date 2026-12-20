@@ -1,0 +1,2 @@
+calc|Calculator|Add, subtract, multiply and divide, with the keyboard too.
+snake|Snake|Steer with the arrow keys, eat apples and grow longer.

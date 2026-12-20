@@ -63,6 +63,14 @@ bool update_ready(void);
 bool update_installed(char *version, size_t size);
 void update_remove(char *status, size_t size);
 void factory_reset(void);
+int store_refresh(char *status, size_t size);
+int store_count(void);
+const char *store_title(int index);
+const char *store_about(int index);
+bool store_installed(int index);
+bool store_install(int index, char *status, size_t size);
+void store_open(int index);
+void store_remove(int index, char *status, size_t size);
 
 void settings_open(void);
 void settings_draw(int x, int y, int w, int h);

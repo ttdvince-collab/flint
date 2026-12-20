@@ -8,10 +8,10 @@
 #define THUMB_HEIGHT 99
 #define FIELD_WIDTH 220
 
-enum page { PAGE_GENERAL, PAGE_ACCOUNT, PAGE_USERS, PAGE_WALLPAPER, PAGE_COUNT };
+enum page { PAGE_GENERAL, PAGE_STORE, PAGE_ACCOUNT, PAGE_USERS, PAGE_WALLPAPER, PAGE_COUNT };
 enum field_id { FIELD_NAME, FIELD_CURRENT, FIELD_NEW, FIELD_ADD_NAME, FIELD_ADD_PASSWORD, FIELD_COUNT };
 
-static const char *const page_names[PAGE_COUNT] = { "General", "Account", "Users", "Wallpaper" };
+static const char *const page_names[PAGE_COUNT] = { "General", "App Store", "Account", "Users", "Wallpaper" };
 
 static enum page page;
 static struct ui_field fields[FIELD_COUNT];
@@ -25,6 +25,7 @@ static uint32_t *thumbnails[WALLPAPER_CHOICES];
 static int wallpaper_count;
 static char update_status[96] = "Press Check to see the versions on GitHub.";
 static bool override_pending;
+static char store_status[96];
 static uint64_t reset_armed;
 
 static void say(bool good, const char *text)
@@ -73,6 +74,10 @@ static void show_page(enum page next)
         load_photo_choices();
     } else if (page == PAGE_WALLPAPER) {
         load_wallpapers();
+    } else if (page == PAGE_STORE && !store_count()) {
+        str_copy(store_status, "Loading the App Store...", sizeof(store_status));
+        desktop_present_now();
+        store_refresh(store_status, sizeof(store_status));
     }
 }
 
@@ -309,6 +314,52 @@ static void click_general(int x, int y)
     }
 }
 
+static int store_row(int index)
+{
+    return 64 + index * 64;
+}
+
+static void draw_store(int x, int y, int w)
+{
+    int left = x + content_x();
+    ui_text(&screen, left, y + PAD, "App Store", &face_h2, 0x1d1d1f);
+    ui_button(&screen, x + w - PAD - 90, y + PAD - 2, 90, "Refresh", false);
+    ui_text(&screen, left, y + PAD + 30, store_status, &face_small, 0x86868b);
+    for (int i = 0; i < store_count(); i++) {
+        int top = y + store_row(i) + 20;
+        ui_round_rect(&screen, left - 8, top - 6, w - content_x() - PAD + 16, 54, 10, 0xf5f5f7);
+        ui_text(&screen, left, top, store_title(i), &face_ui_bold, 0x1d1d1f);
+        ui_text(&screen, left, top + 22, store_about(i), &face_small, 0x6e6e73);
+        if (store_installed(i)) {
+            ui_button(&screen, x + w - PAD - 178, top + 6, 84, "Open", true);
+            ui_button(&screen, x + w - PAD - 86, top + 6, 86, "Remove", false);
+        } else {
+            ui_button(&screen, x + w - PAD - 86, top + 6, 86, "Install", true);
+        }
+    }
+}
+
+static void click_store(int x, int y, int w)
+{
+    if (hit(x, y, w - PAD - 90, PAD - 2, 90, UI_FIELD_HEIGHT)) {
+        str_copy(store_status, "Loading the App Store...", sizeof(store_status));
+        desktop_present_now();
+        store_refresh(store_status, sizeof(store_status));
+        return;
+    }
+    for (int i = 0; i < store_count(); i++) {
+        int top = store_row(i) + 20 + 6;
+        if (store_installed(i)) {
+            if (hit(x, y, w - PAD - 178, top, 84, UI_FIELD_HEIGHT))
+                store_open(i);
+            else if (hit(x, y, w - PAD - 86, top, 86, UI_FIELD_HEIGHT))
+                store_remove(i, store_status, sizeof(store_status));
+        } else if (hit(x, y, w - PAD - 86, top, 86, UI_FIELD_HEIGHT)) {
+            store_install(i, store_status, sizeof(store_status));
+        }
+    }
+}
+
 void settings_draw(int x, int y, int w, int h)
 {
     gfx_fill(&screen, x, y, w, h, 0xffffff);
@@ -317,6 +368,8 @@ void settings_draw(int x, int y, int w, int h)
         return;
     if (page == PAGE_GENERAL)
         draw_general(x, y, w);
+    else if (page == PAGE_STORE)
+        draw_store(x, y, w);
     else if (page == PAGE_ACCOUNT)
         draw_account(x, y);
     else if (page == PAGE_USERS)
@@ -449,6 +502,8 @@ void settings_click(int x, int y)
     focus = -1;
     if (page == PAGE_GENERAL)
         click_general(x, y);
+    else if (page == PAGE_STORE)
+        click_store(x, y, SETTINGS_WIDTH);
     else if (page == PAGE_ACCOUNT)
         click_account(x, y);
     else if (page == PAGE_USERS)

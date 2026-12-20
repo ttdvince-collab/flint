@@ -63,6 +63,9 @@ bool image_file(const char *name)
 
 int open_file(const char *path)
 {
+    size_t length = strlen(path);
+    if (length > 4 && !strcmp(path + length - 4, ".app"))
+        return spawn(path, path);
     char args[FLINT_NAME_MAX + 16];
     if (!strncmp(path, "bin/", 4)) {
         format(args, sizeof(args), "%s", path + 4);

@@ -34,7 +34,7 @@ COMMON_SOURCES := $(wildcard common/*.c)
 KERNEL_SOURCES := $(wildcard kernel/*.c)
 USER_LIB_SOURCES := user/lib.c user/libc.c user/math.c user/terminal.c user/shell.c user/ui.c
 WEB_SOURCES := user/url.c user/http.c user/html.c user/css.c user/image.c user/accounts.c user/session.c \
-	user/settings.c user/wallpaper.c user/clock.c user/update.c
+	user/settings.c user/wallpaper.c user/clock.c user/update.c user/store.c
 PROGRAMS := desktop fetch hello crash web browser edit view
 WEB_PROGRAMS := web browser desktop view
 
@@ -47,16 +47,21 @@ USER_LIB_OBJECTS := $(patsubst %.c,$(BUILD)/user/%.o,$(USER_LIB_SOURCES) $(COMMO
 WEB_OBJECTS := $(patsubst %.c,$(BUILD)/user/%.o,$(WEB_SOURCES)) $(BUILD)/user/trust_anchors.o \
 	$(BUILD)/user/stb_image.o $(BUILD)/user/svg.o
 PROGRAM_BINARIES := $(addprefix $(BUILD)/rootfs/bin/,$(PROGRAMS))
+STORE_APPS := calc snake
+STORE_BINARIES := $(addprefix store/,$(addsuffix .app,$(STORE_APPS)))
 ROOTFS_FILES := $(wildcard rootfs/*)
 
 VERSION := $(shell sed -n 's/.*FLINT_VERSION "\(.*\)".*/\1/p' include/flint/abi.h)
 UPDATE := flint-update.tar
+LAPTOP := flint-laptop.zip
 
-.PHONY: all run run-uefi clean distclean update
+.PHONY: all run run-uefi clean distclean update laptop
 
-all: $(ISO)
+all: $(ISO) $(STORE_BINARIES)
 
 update: $(UPDATE)
+
+laptop: $(LAPTOP)
 
 limine/limine.h:
 	rm -rf limine
@@ -161,6 +166,10 @@ $(BUILD)/rootfs/bin/%: $(BUILD)/user/user/%.o $(BUILD)/libflint.a user/linker.ld
 	mkdir -p $(dir $@)
 	$(LD) -nostdlib -static -z max-page-size=0x1000 -T user/linker.ld $< $(BUILD)/libflint.a -o $@
 
+store/%.app: $(BUILD)/user/user/%.o $(BUILD)/libflint.a user/linker.ld
+	mkdir -p $(dir $@)
+	$(LD) -nostdlib -static -z max-page-size=0x1000 -T user/linker.ld $< $(BUILD)/libflint.a -o $@
+
 $(addprefix $(BUILD)/rootfs/bin/,$(WEB_PROGRAMS)): $(BUILD)/rootfs/bin/%: $(BUILD)/user/user/%.o $(BUILD)/libweb.a \
 		$(BUILD)/libbearssl.a $(BUILD)/libwebpdec.a $(BUILD)/libflint.a user/linker.ld
 	mkdir -p $(dir $@)
@@ -176,6 +185,12 @@ $(BUILD)/initrd.tar: $(PROGRAM_BINARIES) $(ROOTFS_FILES) assets/wallpaper-stars.
 	cp LICENSE $(BUILD)/rootfs/system/license.txt
 	printf '%s\n' "$(VERSION)" > $(BUILD)/rootfs/system/version.txt
 	tar --format=ustar -cf $@ -C $(BUILD)/rootfs .
+
+$(LAPTOP): $(BUILD)/flint.elf $(BUILD)/initrd.tar limine/limine.h tools/laptop/install.ps1 tools/laptop/uninstall.ps1 tools/laptop/limine.conf
+	mkdir -p $(BUILD)/flint-laptop
+	cp limine/BOOTX64.EFI $(BUILD)/flint.elf $(BUILD)/initrd.tar tools/laptop/install.ps1 tools/laptop/uninstall.ps1 \
+		tools/laptop/limine.conf $(BUILD)/flint-laptop/
+	cd $(BUILD) && $(PYTHON) -m zipfile -c ../$@ flint-laptop
 
 $(UPDATE): $(BUILD)/initrd.tar
 	tar --format=ustar -cf $@ -C $(BUILD)/rootfs ./bin ./system/version.txt ./system/license.txt ./readme.txt

@@ -114,8 +114,18 @@ static bool disk_present(void)
     return info.disk_mounted;
 }
 
+static bool app_file(const char *name)
+{
+    size_t length = strlen(name);
+    return length > 4 && !strcmp(name + length - 4, ".app");
+}
+
 static bool in_place(const char *name, int place)
 {
+    if (place == PLACE_APPS && app_file(name))
+        return true;
+    if (place == PLACE_HOME && app_file(name))
+        return false;
     if (place != PLACE_HOME)
         return !strncmp(name, place_prefixes[place], strlen(place_prefixes[place]));
     for (int i = PLACE_APPS; i < PLACE_COUNT; i++)
@@ -136,8 +146,11 @@ static long place_entry(int wanted, char *name, size_t size)
 
 static const char *shown_name(const char *name)
 {
-    if (files_place != PLACE_HOME)
-        return name + strlen(place_prefixes[files_place]);
+    const char *prefix = place_prefixes[files_place];
+    if (files_place != PLACE_HOME && !strncmp(name, prefix, strlen(prefix)))
+        return name + strlen(prefix);
+    if (!strncmp(name, "disk/", 5))
+        return name + 5;
     return name;
 }
 
@@ -145,7 +158,7 @@ static void draw_file_row(int x, int row_y, int w, int index, const char *name, 
 {
     if (index % 2)
         gfx_fill(&screen, x, row_y, w, FILE_ROW, 0xf4f4f6);
-    bool program = !strncmp(name, "bin/", 4);
+    bool program = !strncmp(name, "bin/", 4) || app_file(name);
     const struct icon *icon = program ? &icon_program : image_file(name) ? &icon_image : &icon_file;
     ui_icon(&screen, x + 14, row_y + 4, icon, 0);
     struct surface clip = ui_clip(&screen, x + 44, row_y, w - 140, FILE_ROW);
