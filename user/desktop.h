@@ -46,6 +46,9 @@ void session_remove(int index);
 void draw_avatar(struct surface *s, int x, int y, int size, const struct account *account);
 
 uint64_t local_time(void);
+bool clock_24_hour(void);
+void clock_set_24_hour(bool on);
+void format_time_of_day(char *out, size_t size, int seconds);
 void timezone_text(char *out, size_t size);
 void timezone_step(int direction);
 void timezone_set(int minutes, const char *name);

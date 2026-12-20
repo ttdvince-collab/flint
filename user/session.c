@@ -231,7 +231,7 @@ static void draw_clock(void)
     uint64_t now = local_time();
     int seconds = (int)(now % 86400);
     char time[16];
-    format(time, sizeof(time), "%02d:%02d", seconds / 3600, seconds / 60 % 60);
+    format_time_of_day(time, sizeof(time), seconds);
     ui_text_center(&screen, 0, 60, screen.width, time, &face_h1, 0xffffff);
 }
 

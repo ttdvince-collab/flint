@@ -22,6 +22,35 @@ static const struct zone zones[] = {
 static int offset_minutes;
 static char label[LABEL_MAX] = "London";
 static bool loaded;
+static int hour24 = -1;
+
+bool clock_24_hour(void)
+{
+    if (hour24 < 0) {
+        char value[8];
+        setting_load("clock24", value, sizeof(value));
+        hour24 = value[0] == '1';
+    }
+    return hour24;
+}
+
+void clock_set_24_hour(bool on)
+{
+    hour24 = on;
+    setting_save("clock24", on ? "1" : "0");
+}
+
+void format_time_of_day(char *out, size_t size, int seconds)
+{
+    int hour = seconds / 3600;
+    int minute = seconds / 60 % 60;
+    if (clock_24_hour()) {
+        format(out, size, "%02d:%02d", hour, minute);
+        return;
+    }
+    int twelve = hour % 12 ? hour % 12 : 12;
+    format(out, size, "%d:%02d %s", twelve, minute, hour < 12 ? "AM" : "PM");
+}
 
 static int parse_int(const char **cursor)
 {
@@ -53,6 +82,7 @@ static void ensure_loaded(void)
 
 void timezone_reload(void)
 {
+    hour24 = -1;
     loaded = false;
     offset_minutes = 0;
     str_copy(label, "London", sizeof(label));

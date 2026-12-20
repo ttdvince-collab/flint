@@ -243,6 +243,7 @@ static void draw_general(int x, int y, int w)
     ui_text(&screen, left + 48, top + 30, zone, &face_ui, 0x1d1d1f);
     ui_button(&screen, left + 250, top + 24, 36, "\xe2\x80\xba", false);
     ui_button(&screen, left + 298, top + 24, 90, "Detect", false);
+    ui_button(&screen, left, top + 62, 190, clock_24_hour() ? "24-Hour Time: On" : "24-Hour Time: Off", false);
     draw_update(left, y + general_row(1));
     top = y + general_row(2);
     label(left, top, "Factory Reset");
@@ -297,6 +298,8 @@ static void click_general(int x, int y)
         timezone_step(1);
     else if (hit(x, y, content_x() + 298, top, 90, UI_FIELD_HEIGHT))
         say(timezone_detect(), "Time zone detected");
+    else if (hit(x, y, content_x(), general_row(0) + 62, 190, UI_FIELD_HEIGHT))
+        clock_set_24_hour(!clock_24_hour());
     click_update(x, y);
     if (hit(x, y, content_x(), general_row(2) + 46, 190, UI_FIELD_HEIGHT)) {
         if (reset_armed && uptime_ms() - reset_armed < 5000)

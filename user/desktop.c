@@ -672,8 +672,9 @@ static void format_clock(char *text, size_t size)
     int64_t mp = (5 * doy + 2) / 153;
     int day = (int)(doy - (153 * mp + 2) / 5 + 1);
     int month = (int)(mp < 10 ? mp + 3 : mp - 9);
-    format(text, size, "%s %d %s  %02d:%02d", day_names[days % 7], day, month_names[month - 1], seconds / 3600,
-           seconds / 60 % 60);
+    char time[16];
+    format_time_of_day(time, sizeof(time), seconds);
+    format(text, size, "%s %d %s  %s", day_names[days % 7], day, month_names[month - 1], time);
 }
 
 static void draw_menu_bar(void)

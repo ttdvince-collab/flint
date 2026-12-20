@@ -122,7 +122,7 @@ Settings > General has three more parts:
   an older release the same way, or press Use the Boot Disk Version to drop the update. An update
   replaces everything except the kernel, which only changes with a new ISO.
 - Factory Reset erases every account, setting and file on the FLINT disk and restarts.
-- Time Zone, with Detect to ask the network again.
+- Time Zone, with Detect to ask the network again, and 24-Hour Time (clocks show 12-hour AM/PM time unless you turn it on).
 
 In the browser, right-click a picture to save it to the FLINT disk. Saved pictures appear first
 among the account photos in Settings > Account.
