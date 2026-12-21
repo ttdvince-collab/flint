@@ -4,9 +4,9 @@
 #include "image.h"
 #include "ui.h"
 
-#define WALLPAPER_CHOICES 10
+#define WALLPAPER_CHOICES 64
+#define PICTURE_LIST_MAX 1024
 #define DEFAULT_WALLPAPER "wallpapers/stars.jpg"
-#define AURORA_WALLPAPER "aurora"
 #define SETTINGS_WIDTH 640
 #define SETTINGS_HEIGHT 520
 
@@ -30,7 +30,9 @@ void wallpaper_apply(const char *path);
 const char *wallpaper_current(void);
 void wallpaper_draw(struct surface *target);
 int wallpaper_choices(struct wallpaper_choice *out, int max);
-void wallpaper_thumbnail(const char *path, uint32_t *out, int width, int height);
+bool picture_list_get(const char *list, int index, char *out, size_t size);
+void picture_list_add(const char *key, const char *path);
+bool wallpaper_thumbnail(const char *path, uint32_t *out, int width, int height);
 
 void session_init(void);
 bool session_active(void);
@@ -77,3 +79,4 @@ void settings_open(void);
 void settings_draw(int x, int y, int w, int h);
 void settings_click(int x, int y);
 bool settings_key(int key);
+void settings_scroll(int wheel);

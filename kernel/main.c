@@ -126,6 +126,18 @@ void kmain(void)
             if (!strncmp(c, "safe", 4))
                 safe = true;
     }
+    if (fs_find(SAFE_MODE_NODE)) {
+        safe = true;
+        fs_unlink(SAFE_MODE_NODE);
+        if (fat_owns(SAFE_MODE_NODE) && !fat_delete(fat_name(SAFE_MODE_NODE)))
+            kprintf("boot: could not clear the safe mode request\n");
+    }
+    if (fs_find(BOOT_MARK_NODE)) {
+        safe = true;
+        kprintf("boot: the last start did not finish, using safe mode once\n");
+    } else if (fat_owns(BOOT_MARK_NODE) && !safe) {
+        fat_save(fat_name(BOOT_MARK_NODE), (const uint8_t *)"1", 1);
+    }
     if (safe) {
         kprintf("boot: safe mode, skipping acpi devices, the network, wi-fi and sound\n");
     } else {
@@ -138,6 +150,10 @@ void kmain(void)
         kprintf("boot: starting sound\n");
         hda_init();
         wifi_autostart();
+    }
+    if (fat_owns(BOOT_MARK_NODE)) {
+        fs_unlink(BOOT_MARK_NODE);
+        fat_delete(fat_name(BOOT_MARK_NODE));
     }
     kprintf("boot: starting the desktop\n");
     proc_init();

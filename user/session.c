@@ -260,6 +260,7 @@ static void draw_footer(void)
     int y = screen.height - 40;
     ui_icon(&screen, x, y, &vinbid_small, 0);
     ui_text(&screen, x + vinbid_small.width + 8, y + 4, label, &face_small, 0xd8dbe2);
+    ui_button(&screen, power_x(-1), power_top(), POWER_WIDTH, "Safe Mode", false);
     ui_button(&screen, power_x(0), power_top(), POWER_WIDTH, "Restart", false);
     ui_button(&screen, power_x(1), power_top(), POWER_WIDTH, "Shut Down", false);
 }
@@ -431,6 +432,11 @@ static bool inside(int x, int y, int w, int h)
 
 void session_click(void)
 {
+    if (inside(power_x(-1), power_top(), POWER_WIDTH, UI_FIELD_HEIGHT)) {
+        if (!power_safe_mode())
+            str_copy(message, "Safe mode needs flint installed or a FLINT disk", sizeof(message));
+        return;
+    }
     if (inside(power_x(0), power_top(), POWER_WIDTH, UI_FIELD_HEIGHT)) {
         power(POWER_REBOOT);
         return;

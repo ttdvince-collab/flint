@@ -218,13 +218,15 @@ firmware/%:
 	mkdir -p firmware
 	curl -fsSL -o $@ $(FIRMWARE_URL)/intel/iwlwifi/$*
 
-$(BUILD)/initrd.tar: $(PROGRAM_BINARIES) $(ROOTFS_FILES) assets/wallpaper-stars.jpg $(BUILD)/flint.elf limine.conf LICENSE \
+$(BUILD)/initrd.tar: $(PROGRAM_BINARIES) $(ROOTFS_FILES) assets/wallpaper-stars.jpg assets/profile-cat.png $(BUILD)/flint.elf limine.conf LICENSE \
 		limine/BOOTX64.EFI tools/laptop/limine.conf \
 		$(WIFI_FIRMWARE_FILES)
 	cp $(ROOTFS_FILES) $(BUILD)/rootfs/
 	mkdir -p $(BUILD)/rootfs/wallpapers $(BUILD)/rootfs/system $(BUILD)/rootfs/system/firmware
 	cp $(WIFI_FIRMWARE_FILES) $(BUILD)/rootfs/system/firmware/
 	cp assets/wallpaper-stars.jpg $(BUILD)/rootfs/wallpapers/stars.jpg
+	mkdir -p $(BUILD)/rootfs/pictures
+	cp assets/profile-cat.png $(BUILD)/rootfs/pictures/flint-cat.png
 	cp $(BUILD)/flint.elf $(BUILD)/rootfs/system/kernel.elf
 	cp limine.conf $(BUILD)/rootfs/system/limine.conf
 	mkdir -p $(BUILD)/rootfs/system/boot

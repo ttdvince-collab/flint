@@ -1417,6 +1417,9 @@ static void handle_mouse(const struct flint_event *event)
             send_mouse(window, event->buttons, event->wheel);
         else if (window == &windows[WINDOW_FILES])
             scroll_files(event->wheel, window->h - TITLE_HEIGHT);
+        else if (window == &windows[WINDOW_SETTINGS])
+            settings_scroll(event->wheel);
+        dirty = true;
     }
     if (pressed)
         click_desktop(event->buttons);

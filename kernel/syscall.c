@@ -456,6 +456,12 @@ static int64_t sys_power(int action, uint64_t address)
         kprintf("power: %s\n", action == POWER_SLEEP ? "going to sleep" : "waking up");
         return 0;
     }
+    if (action == POWER_SAFE) {
+        if (!fat_owns(SAFE_MODE_NODE) || !fat_save(fat_name(SAFE_MODE_NODE), (const uint8_t *)"1", 1))
+            return -1;
+        kprintf("flint: rebooting into safe mode\n");
+        power_reboot();
+    }
     if (action != POWER_OFF && action != POWER_REBOOT)
         return -1;
     kprintf("flint: %s\n", action == POWER_OFF ? "powering off" : "rebooting");

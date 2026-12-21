@@ -273,6 +273,8 @@ bool fat_mount_installed(struct block_device *dev, uint64_t start);
 bool fat_save(const char *name, const uint8_t *data, size_t size);
 bool fat_delete(const char *name);
 bool fat_owns(const char *path);
+#define SAFE_MODE_NODE "disk/safe-mode"
+#define BOOT_MARK_NODE "disk/boot-started"
 struct block_device *fat_device(void);
 bool fat_format(struct block_device *dev, uint64_t start, uint64_t sectors);
 bool fat_use(struct block_device *dev, uint64_t start);

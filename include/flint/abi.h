@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 
-#define FLINT_VERSION "0.9.6"
+#define FLINT_VERSION "0.9.6 Beta 2"
 
 enum flint_syscall {
     SYS_EXIT,
@@ -183,7 +183,8 @@ enum flint_power {
     POWER_OFF,
     POWER_STATUS,
     POWER_SLEEP,
-    POWER_WAKE
+    POWER_WAKE,
+    POWER_SAFE
 };
 
 #define FLINT_NAME_MAX 64

@@ -5,7 +5,14 @@
 #define SIDEBAR 170
 #define PAD 24
 #define PHOTO_SIZE 44
-#define PHOTO_CHOICES 8
+#define PHOTO_CHOICES 64
+#define PHOTO_ROW 7
+#define PHOTO_PAGE 6
+#define WALLPAPER_ROWS 3
+#define PICK_CHOICES 128
+#define PICK_ROW 30
+#define PICK_ROWS 13
+#define CAT_PHOTO "pictures/flint-cat.png"
 #define THUMB_WIDTH 176
 #define THUMB_HEIGHT 99
 #define FIELD_WIDTH 220
@@ -23,6 +30,14 @@ static char message[96];
 static bool message_good;
 static char photo_paths[PHOTO_CHOICES][FLINT_NAME_MAX];
 static int photo_count;
+static int photo_first;
+enum pick_target { PICK_NONE, PICK_WALLPAPER, PICK_PHOTO };
+static enum pick_target picking;
+static char pick_paths[PICK_CHOICES][FLINT_NAME_MAX];
+static int pick_count;
+static int pick_scroll;
+static int wallpaper_scroll;
+static bool thumbnail_tried[WALLPAPER_CHOICES];
 static struct wallpaper_choice wallpapers[WALLPAPER_CHOICES];
 static uint32_t *thumbnails[WALLPAPER_CHOICES];
 static int wallpaper_count;
@@ -37,41 +52,67 @@ static void say(bool good, const char *text)
     str_copy(message, text, sizeof(message));
 }
 
+static bool readable_picture(const char *name)
+{
+    struct flint_stat info;
+    uint32_t me = geteuid();
+    return image_file(name) && file_stat(name, &info) == 0 &&
+           (me == FLINT_ROOT ||
+            (info.owner == me ? (info.mode & FLINT_OWNER_READ) : (info.mode & FLINT_OTHER_READ)));
+}
+
+static void add_photo(const char *path)
+{
+    if (photo_count >= PHOTO_CHOICES || !readable_picture(path))
+        return;
+    for (int i = 0; i < photo_count; i++)
+        if (!strcmp(photo_paths[i], path))
+            return;
+    str_copy(photo_paths[photo_count++], path, FLINT_NAME_MAX);
+}
+
 static void load_photo_choices(void)
 {
     photo_count = 1;
+    photo_first = 0;
     photo_paths[0][0] = 0;
+    add_photo(CAT_PHOTO);
+    char list[PICTURE_LIST_MAX];
+    setting_load("photos", list, sizeof(list));
+    char path[FLINT_NAME_MAX];
+    for (int i = 0; picture_list_get(list, i, path, sizeof(path)); i++)
+        add_photo(path);
+    if (session_user()->photo[0])
+        add_photo(session_user()->photo);
+}
+
+static void open_picker(enum pick_target target)
+{
+    picking = target;
+    pick_count = 0;
+    pick_scroll = 0;
     char name[FLINT_NAME_MAX];
-    for (int pass = 0; pass < 2; pass++) {
-        for (int i = 0; photo_count < PHOTO_CHOICES && readdir(i, name, sizeof(name)) >= 0; i++) {
-            bool saved = !strncmp(name, "disk/", 5);
-            struct flint_stat info;
-            uint32_t me = geteuid();
-            bool readable = file_stat(name, &info) == 0 &&
-                            (me == FLINT_ROOT || (info.owner == me ? (info.mode & FLINT_OWNER_READ)
-                                                                   : (info.mode & FLINT_OTHER_READ)));
-            if (image_file(name) && readable && saved == (pass == 0))
-                str_copy(photo_paths[photo_count++], name, FLINT_NAME_MAX);
-        }
-    }
+    for (int i = 0; pick_count < PICK_CHOICES && readdir(i, name, sizeof(name)) >= 0; i++)
+        if (readable_picture(name))
+            str_copy(pick_paths[pick_count++], name, FLINT_NAME_MAX);
 }
 
 static void load_wallpapers(void)
 {
-    for (int i = 0; i < wallpaper_count; i++)
+    for (int i = 0; i < WALLPAPER_CHOICES; i++) {
         free(thumbnails[i]);
-    wallpaper_count = wallpaper_choices(wallpapers, WALLPAPER_CHOICES);
-    for (int i = 0; i < wallpaper_count; i++) {
-        thumbnails[i] = malloc(THUMB_WIDTH * THUMB_HEIGHT * 4);
-        if (thumbnails[i])
-            wallpaper_thumbnail(wallpapers[i].path, thumbnails[i], THUMB_WIDTH, THUMB_HEIGHT);
+        thumbnails[i] = 0;
+        thumbnail_tried[i] = false;
     }
+    wallpaper_scroll = 0;
+    wallpaper_count = wallpaper_choices(wallpapers, WALLPAPER_CHOICES);
 }
 
 static void show_page(enum page next)
 {
     page = next;
     focus = -1;
+    picking = PICK_NONE;
     message[0] = 0;
     memset(fields, 0, sizeof(fields));
     fields[FIELD_CURRENT].secret = true;
@@ -116,9 +157,33 @@ static void label(int x, int y, const char *text)
     ui_text(&screen, x, y, text, &face_ui_bold, 0x1d1d1f);
 }
 
+static bool photo_paged(void)
+{
+    return photo_count + 1 > PHOTO_ROW;
+}
+
+static int photo_shown(void)
+{
+    int left = photo_count + 1 - photo_first;
+    int room = photo_paged() ? PHOTO_PAGE : PHOTO_ROW;
+    return left < room ? left : room;
+}
+
 static int photo_x(int index)
 {
     return content_x() + index * (PHOTO_SIZE + 12);
+}
+
+static int photo_arrow_x(int side)
+{
+    return photo_x(PHOTO_PAGE) + side * 42;
+}
+
+static void photo_step(int direction)
+{
+    int next = photo_first + direction * PHOTO_PAGE;
+    if (next >= 0 && next <= photo_count)
+        photo_first = next;
 }
 
 static void draw_account(int x, int y)
@@ -131,14 +196,23 @@ static void draw_account(int x, int y)
             0x86868b);
     label(x + content_x(), y + 120, "Photo");
     ui_text(&screen, x + content_x() + 56, y + 122,
-            "Click one to use it. Save more from the browser.", &face_small, 0x86868b);
-    for (int i = 0; i < photo_count; i++) {
+            "Click one to use it, or + to pick a picture.", &face_small, 0x86868b);
+    for (int i = 0; i < photo_shown(); i++) {
+        if (photo_first + i == photo_count) {
+            ui_circle(&screen, x + photo_x(i), y + 148, PHOTO_SIZE, 0xe5e5ea);
+            ui_text_center(&screen, x + photo_x(i), y + 154, PHOTO_SIZE, "+", &face_h2, 0x3a3a3c);
+            continue;
+        }
+        const char *path = photo_paths[photo_first + i];
         struct account choice = *user;
-        str_copy(choice.photo, photo_paths[i], sizeof(choice.photo));
-        bool selected = !strcmp(user->photo, photo_paths[i]);
-        if (selected)
+        str_copy(choice.photo, path, sizeof(choice.photo));
+        if (!strcmp(user->photo, path))
             ui_circle(&screen, x + photo_x(i) - 3, y + 145, PHOTO_SIZE + 6, 0x2f7cf6);
         draw_avatar(&screen, x + photo_x(i), y + 148, PHOTO_SIZE, &choice);
+    }
+    if (photo_paged()) {
+        ui_button(&screen, x + photo_arrow_x(0), y + 155, 36, "\xe2\x80\xb9", false);
+        ui_button(&screen, x + photo_arrow_x(1), y + 155, 36, "\xe2\x80\xba", false);
     }
     label(x + content_x(), y + 210, "Name");
     ui_field_draw(&screen, x + content_x(), y + 234, FIELD_WIDTH, &fields[FIELD_NAME], "Name", focus == FIELD_NAME);
@@ -182,7 +256,7 @@ static void draw_users(int x, int y, int w)
 static void thumb_position(int index, int *tx, int *ty)
 {
     *tx = content_x() + (index % 2) * (THUMB_WIDTH + 20);
-    *ty = 56 + (index / 2) * (THUMB_HEIGHT + 40);
+    *ty = 56 + (index / 2 - wallpaper_scroll) * (THUMB_HEIGHT + 40);
 }
 
 static void draw_thumbnail(int x, int y, const uint32_t *pixels)
@@ -202,28 +276,130 @@ static void draw_thumbnail(int x, int y, const uint32_t *pixels)
     }
 }
 
+static int wallpaper_rows(void)
+{
+    return (wallpaper_count + 2) / 2;
+}
+
+static bool wallpaper_visible(int index)
+{
+    int row = index / 2 - wallpaper_scroll;
+    return row >= 0 && row < WALLPAPER_ROWS;
+}
+
+static const uint32_t *thumbnail(int index)
+{
+    if (!thumbnail_tried[index]) {
+        thumbnail_tried[index] = true;
+        thumbnails[index] = malloc(THUMB_WIDTH * THUMB_HEIGHT * 4);
+        if (thumbnails[index] &&
+            !wallpaper_thumbnail(wallpapers[index].path, thumbnails[index], THUMB_WIDTH, THUMB_HEIGHT)) {
+            free(thumbnails[index]);
+            thumbnails[index] = 0;
+        }
+    }
+    return thumbnails[index];
+}
+
 static void draw_wallpapers(int x, int y)
 {
     label(x + content_x(), y + PAD, "Choose a wallpaper");
-    for (int i = 0; i < wallpaper_count; i++) {
+    ui_text(&screen, x + content_x() + 160, y + PAD + 2,
+            wallpaper_rows() > WALLPAPER_ROWS ? "Scroll to see more. + adds a picture." : "Press + to add a picture.",
+            &face_small, 0x86868b);
+    for (int i = 0; i <= wallpaper_count; i++) {
+        if (!wallpaper_visible(i))
+            continue;
+        if (i == wallpaper_count) {
+            int px, py;
+            thumb_position(i, &px, &py);
+            ui_round_rect(&screen, x + px, y + py, THUMB_WIDTH, THUMB_HEIGHT, 8, 0xe5e5ea);
+            ui_text_center(&screen, x + px, y + py + 30, THUMB_WIDTH, "+", &face_h1, 0x3a3a3c);
+            ui_text_center(&screen, x + px, y + py + THUMB_HEIGHT + 8, THUMB_WIDTH, "Add a picture", &face_small,
+                           0x3a3a3c);
+            continue;
+        }
         int tx, ty;
         thumb_position(i, &tx, &ty);
         if (!strcmp(wallpapers[i].path, wallpaper_current()))
             ui_round_rect(&screen, x + tx - 4, y + ty - 4, THUMB_WIDTH + 8, THUMB_HEIGHT + 8, 11, 0x2f7cf6);
-        if (thumbnails[i])
-            draw_thumbnail(x + tx, y + ty, thumbnails[i]);
+        const uint32_t *pixels = thumbnail(i);
+        if (pixels)
+            draw_thumbnail(x + tx, y + ty, pixels);
+        else
+            ui_round_rect(&screen, x + tx, y + ty, THUMB_WIDTH, THUMB_HEIGHT, 8, 0xe5e5ea);
         ui_text_center(&screen, x + tx, y + ty + THUMB_HEIGHT + 8, THUMB_WIDTH, wallpapers[i].name, &face_small,
                        0x3a3a3c);
     }
-    ui_text(&screen, x + content_x(), y + 56 + ((wallpaper_count + 1) / 2) * (THUMB_HEIGHT + 40),
-            "Pictures (.jpg, .png) in your files show up here too.", &face_small, 0x86868b);
 }
 
 static bool hit(int px, int py, int x, int y, int w, int h);
 
+static const char *base_name(const char *path)
+{
+    const char *base = path;
+    for (const char *c = path; *c; c++)
+        if (*c == '/')
+            base = c + 1;
+    return base;
+}
+
+static void draw_picker(int x, int y, int w)
+{
+    int left = x + content_x();
+    label(left, y + PAD, picking == PICK_PHOTO ? "Choose a photo" : "Choose a wallpaper");
+    ui_button(&screen, x + w - PAD - 90, y + PAD - 6, 90, "Cancel", false);
+    if (!pick_count)
+        ui_text(&screen, left, y + 64, "No pictures yet. Save .jpg or .png files from the browser.", &face_small,
+                0x86868b);
+    for (int i = 0; i < PICK_ROWS && pick_scroll + i < pick_count; i++) {
+        const char *path = pick_paths[pick_scroll + i];
+        int row = y + 60 + i * PICK_ROW;
+        if (i % 2 == 0)
+            gfx_fill(&screen, left - 8, row, w - content_x() - PAD + 8, PICK_ROW, 0xf5f5f7);
+        ui_text(&screen, left, row + 6, base_name(path), &face_ui, 0x1d1d1f);
+        int width = ui_text_width(&face_ui, base_name(path));
+        if (strcmp(base_name(path), path))
+            ui_text(&screen, left + width + 10, row + 8, path, &face_small, 0x86868b);
+    }
+    if (pick_count > PICK_ROWS)
+        ui_text(&screen, left, y + 60 + PICK_ROWS * PICK_ROW + 6, "Scroll to see more.", &face_small, 0x86868b);
+}
+
+static void pick(const char *path)
+{
+    enum pick_target target = picking;
+    picking = PICK_NONE;
+    if (target == PICK_PHOTO) {
+        picture_list_add("photos", path);
+        str_copy(session_user()->photo, path, FLINT_NAME_MAX);
+        load_photo_choices();
+        say(session_save(), "Photo saved");
+    } else {
+        picture_list_add("wallpapers", path);
+        wallpaper_apply(path);
+        setting_save("wallpaper", path);
+        load_wallpapers();
+        say(true, "Wallpaper changed");
+    }
+}
+
+static void click_picker(int x, int y, int w)
+{
+    if (hit(x, y, w - PAD - 90, PAD - 6, 90, UI_FIELD_HEIGHT)) {
+        picking = PICK_NONE;
+        return;
+    }
+    if (x < content_x() - 8 || y < 60)
+        return;
+    int row = (y - 60) / PICK_ROW;
+    if (row < PICK_ROWS && pick_scroll + row < pick_count)
+        pick(pick_paths[pick_scroll + row]);
+}
+
 static int general_row(int index)
 {
-    static const int rows[] = { 64, 178, 338 };
+    static const int rows[] = { 64, 178, 338, 430 };
     return rows[index];
 }
 
@@ -268,6 +444,11 @@ static void draw_general(int x, int y, int w)
     ui_round_rect(&screen, left, top + 46, 190, UI_FIELD_HEIGHT, 8, armed ? 0x991b1b : 0xdc2626);
     ui_text_center(&screen, left, top + 52, 190, armed ? "Click Again to Erase" : "Erase Everything",
                    &face_ui_bold, 0xffffff);
+    top = y + general_row(3);
+    label(left, top, "Safe Mode");
+    ui_text(&screen, left + 90, top + 2, "Starts once without the network, Wi-Fi and sound.",
+            &face_small, 0x3a3a3c);
+    ui_button(&screen, left, top + 24, 190, "Restart in Safe Mode", false);
     (void)w;
 }
 
@@ -316,6 +497,8 @@ static void click_general(int x, int y)
     else if (hit(x, y, content_x(), general_row(0) + 62, 190, UI_FIELD_HEIGHT))
         clock_set_24_hour(!clock_24_hour());
     click_update(x, y);
+    if (hit(x, y, content_x(), general_row(3) + 24, 190, UI_FIELD_HEIGHT) && !power_safe_mode())
+        say(false, "Safe mode needs flint installed or a FLINT disk");
     if (hit(x, y, content_x(), general_row(2) + 46, 190, UI_FIELD_HEIGHT)) {
         if (reset_armed && uptime_ms() - reset_armed < 5000)
             factory_reset();
@@ -376,7 +559,9 @@ void settings_draw(int x, int y, int w, int h)
     draw_sidebar(x, y, h);
     if (!session_user())
         return;
-    if (page == PAGE_GENERAL)
+    if (picking)
+        draw_picker(x, y, w);
+    else if (page == PAGE_GENERAL)
         draw_general(x, y, w);
     else if (page == PAGE_NETWORK)
         network_panel_draw(&screen, x + content_x(), y + PAD, w - content_x() - PAD, false);
@@ -454,12 +639,20 @@ static void add_user(void)
 
 static void click_account(int x, int y)
 {
-    for (int i = 0; i < photo_count; i++) {
+    for (int i = 0; i < photo_shown(); i++) {
+        if (hit(x, y, photo_x(i), 148, PHOTO_SIZE, PHOTO_SIZE) && photo_first + i == photo_count) {
+            open_picker(PICK_PHOTO);
+            return;
+        }
         if (hit(x, y, photo_x(i), 148, PHOTO_SIZE, PHOTO_SIZE)) {
-            str_copy(session_user()->photo, photo_paths[i], FLINT_NAME_MAX);
+            str_copy(session_user()->photo, photo_paths[photo_first + i], FLINT_NAME_MAX);
             say(session_save(), "Photo saved");
         }
     }
+    if (photo_paged() && hit(x, y, photo_arrow_x(0), 155, 36, UI_FIELD_HEIGHT))
+        photo_step(-1);
+    else if (photo_paged() && hit(x, y, photo_arrow_x(1), 155, 36, UI_FIELD_HEIGHT))
+        photo_step(1);
     if (hit(x, y, content_x(), 234, FIELD_WIDTH, UI_FIELD_HEIGHT))
         focus = FIELD_NAME;
     else if (hit(x, y, content_x(), 308, FIELD_WIDTH, UI_FIELD_HEIGHT))
@@ -494,9 +687,16 @@ static void click_users(int x, int y, int w)
 
 static void click_wallpapers(int x, int y)
 {
-    for (int i = 0; i < wallpaper_count; i++) {
+    for (int i = 0; i <= wallpaper_count; i++) {
+        if (!wallpaper_visible(i))
+            continue;
         int tx, ty;
         thumb_position(i, &tx, &ty);
+        if (i == wallpaper_count) {
+            if (hit(x, y, tx, ty, THUMB_WIDTH, THUMB_HEIGHT))
+                open_picker(PICK_WALLPAPER);
+            continue;
+        }
         if (hit(x, y, tx, ty, THUMB_WIDTH, THUMB_HEIGHT)) {
             wallpaper_apply(wallpapers[i].path);
             setting_save("wallpaper", wallpapers[i].path);
@@ -514,7 +714,9 @@ void settings_click(int x, int y)
         }
     }
     focus = -1;
-    if (page == PAGE_GENERAL)
+    if (picking)
+        click_picker(x, y, SETTINGS_WIDTH);
+    else if (page == PAGE_GENERAL)
         click_general(x, y);
     else if (page == PAGE_NETWORK)
         network_panel_click(x - content_x(), y - PAD, SETTINGS_WIDTH - content_x() - PAD);
@@ -534,8 +736,30 @@ void settings_click(int x, int y)
         click_wallpapers(x, y);
 }
 
+void settings_scroll(int wheel)
+{
+    if (picking) {
+        int last = pick_count - PICK_ROWS;
+        pick_scroll += wheel > 0 ? 3 : -3;
+        pick_scroll = pick_scroll > last ? last : pick_scroll;
+        pick_scroll = pick_scroll < 0 ? 0 : pick_scroll;
+    } else if (page == PAGE_WALLPAPER) {
+        int last = wallpaper_rows() - WALLPAPER_ROWS;
+        wallpaper_scroll += wheel > 0 ? 1 : -1;
+        wallpaper_scroll = wallpaper_scroll > last ? last : wallpaper_scroll;
+        wallpaper_scroll = wallpaper_scroll < 0 ? 0 : wallpaper_scroll;
+    } else if (page == PAGE_ACCOUNT && photo_paged()) {
+        photo_step(wheel > 0 ? 1 : -1);
+    }
+}
+
 bool settings_key(int key)
 {
+    if (picking) {
+        if (key == 27)
+            picking = PICK_NONE;
+        return true;
+    }
     if (page == PAGE_NETWORK)
         return network_panel_key(key);
     if (page == PAGE_INSTALL) {

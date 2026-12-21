@@ -211,6 +211,11 @@ void power(enum flint_power action)
     syscall1(SYS_POWER, action);
 }
 
+bool power_safe_mode(void)
+{
+    return syscall1(SYS_POWER, POWER_SAFE) == 0;
+}
+
 int power_status(struct flint_power_status *out)
 {
     return (int)syscall2(SYS_POWER, POWER_STATUS, out);

@@ -3,26 +3,6 @@
 static uint32_t *pixels;
 static char current[FLINT_NAME_MAX];
 
-static int glow(int x, int y, int cx, int cy, int radius)
-{
-    int64_t dx = x - cx;
-    int64_t dy = y - cy;
-    int64_t limit = (int64_t)radius * radius;
-    int64_t d2 = dx * dx + dy * dy;
-    if (d2 >= limit)
-        return 0;
-    int64_t t = 256 - d2 * 256 / limit;
-    return (int)(t * t / 256);
-}
-
-static uint32_t aurora_pixel(int x, int y, int w, int h)
-{
-    uint32_t color = ui_mix(0x1b2250, 0x3a2a6b, y * 255 / h);
-    color = ui_mix(color, 0xf472b6, glow(x, y, w / 5, h * 4 / 5, h * 3 / 4) * 3 / 4);
-    color = ui_mix(color, 0x60a5fa, glow(x, y, w * 4 / 5, h / 5, h * 4 / 5) * 3 / 4);
-    return ui_mix(color, 0xfbbf77, glow(x, y, w * 3 / 5, h + h / 6, h * 2 / 3) * 2 / 3);
-}
-
 static uint32_t sample(const struct picture *picture, float x, float y)
 {
     int x0 = (int)x;
@@ -59,14 +39,14 @@ static void cover(const struct picture *picture, uint32_t *out, int width, int h
 static void fill(const char *path, uint32_t *out, int width, int height)
 {
     struct picture picture = { 0 };
-    if (strcmp(path, AURORA_WALLPAPER) && picture_load(path, &picture, 2560)) {
+    if (picture_load(path, &picture, 2560)) {
         cover(&picture, out, width, height);
         free(picture.pixels);
         return;
     }
     for (int y = 0; y < height; y++)
         for (int x = 0; x < width; x++)
-            out[(size_t)y * width + x] = aurora_pixel(x, y, width, height);
+            out[(size_t)y * width + x] = ui_mix(0x1b2250, 0x0b0f24, y * 255 / height);
 }
 
 void wallpaper_apply(const char *path)
@@ -83,10 +63,10 @@ void wallpaper_init(void)
 {
     char saved[FLINT_NAME_MAX];
     setting_load("wallpaper", saved, sizeof(saved));
-    int fd = saved[0] && strcmp(saved, AURORA_WALLPAPER) ? open(saved, 0) : -1;
+    int fd = saved[0] ? open(saved, 0) : -1;
     if (fd >= 0)
         close(fd);
-    else if (strcmp(saved, AURORA_WALLPAPER))
+    else
         str_copy(saved, DEFAULT_WALLPAPER, sizeof(saved));
     wallpaper_apply(saved);
 }
@@ -110,23 +90,82 @@ static void choice_name(const char *path, char *out, size_t size)
     str_copy(out, base, size);
 }
 
+static bool add_choice(struct wallpaper_choice *out, int *count, int max, const char *path)
+{
+    if (*count >= max || !path[0])
+        return false;
+    for (int i = 0; i < *count; i++)
+        if (!strcmp(out[i].path, path))
+            return false;
+    int fd = open(path, 0);
+    if (fd < 0)
+        return false;
+    close(fd);
+    choice_name(path, out[*count].name, sizeof(out[*count].name));
+    str_copy(out[*count].path, path, sizeof(out[*count].path));
+    (*count)++;
+    return true;
+}
+
 int wallpaper_choices(struct wallpaper_choice *out, int max)
 {
     int count = 0;
-    out[count++] = (struct wallpaper_choice){ "Stars", DEFAULT_WALLPAPER };
-    out[count++] = (struct wallpaper_choice){ "Aurora", AURORA_WALLPAPER };
-    char name[FLINT_NAME_MAX];
-    for (int i = 0; count < max && readdir(i, name, sizeof(name)) >= 0; i++) {
-        if (!image_file(name) || !strcmp(name, DEFAULT_WALLPAPER))
-            continue;
-        choice_name(name, out[count].name, sizeof(out[count].name));
-        str_copy(out[count].path, name, sizeof(out[count].path));
-        count++;
-    }
+    if (add_choice(out, &count, max, DEFAULT_WALLPAPER))
+        str_copy(out[0].name, "Stars", sizeof(out[0].name));
+    char list[PICTURE_LIST_MAX];
+    setting_load("wallpapers", list, sizeof(list));
+    char path[FLINT_NAME_MAX];
+    for (int i = 0; picture_list_get(list, i, path, sizeof(path)); i++)
+        add_choice(out, &count, max, path);
+    add_choice(out, &count, max, current);
     return count;
 }
 
-void wallpaper_thumbnail(const char *path, uint32_t *out, int width, int height)
+bool picture_list_get(const char *list, int index, char *out, size_t size)
 {
-    fill(path, out, width, height);
+    const char *start = list;
+    for (int i = 0; i < index; i++) {
+        while (*start && *start != '|')
+            start++;
+        if (!*start)
+            return false;
+        start++;
+    }
+    if (!*start)
+        return false;
+    size_t length = 0;
+    while (start[length] && start[length] != '|')
+        length++;
+    if (length + 1 > size)
+        length = size - 1;
+    memcpy(out, start, length);
+    out[length] = 0;
+    return true;
+}
+
+void picture_list_add(const char *key, const char *path)
+{
+    char list[PICTURE_LIST_MAX];
+    char next[PICTURE_LIST_MAX];
+    setting_load(key, list, sizeof(list));
+    str_copy(next, path, sizeof(next));
+    char item[FLINT_NAME_MAX];
+    for (int i = 0; picture_list_get(list, i, item, sizeof(item)); i++) {
+        size_t used = strlen(next);
+        if (!strcmp(item, path) || used + strlen(item) + 2 > sizeof(next))
+            continue;
+        next[used] = '|';
+        str_copy(next + used + 1, item, sizeof(next) - used - 1);
+    }
+    setting_save(key, next);
+}
+
+bool wallpaper_thumbnail(const char *path, uint32_t *out, int width, int height)
+{
+    struct picture picture = { 0 };
+    if (!picture_load(path, &picture, 1024))
+        return false;
+    cover(&picture, out, width, height);
+    free(picture.pixels);
+    return true;
 }
