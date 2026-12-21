@@ -92,6 +92,7 @@ int cpu_index(void);
 int cpu_count(void);
 void lapic_eoi(void);
 void smp_start(void);
+void smp_stop_others(void);
 void proc_cpu_start(int cpu);
 void fpu_initial_state(uint8_t *state);
 void tss_set_kernel_stack(uint64_t top);

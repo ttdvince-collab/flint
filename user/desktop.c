@@ -308,7 +308,8 @@ static void draw_about(int x, int y, int w, int h)
     ui_icon(&screen, mark_x, line_y + 108, &vinbid_small, 0);
     ui_text(&screen, mark_x + vinbid_small.width + 8, line_y + 112, "\xc2\xa9 2026 vinbid, MIT License", &face_small,
             0x6e6e73);
-    ui_text_center(&screen, x, line_y + 136, w, "github.com/ttdvince-collab/flint", &face_small, 0x0066cc);
+    ui_text_center(&screen, x, line_y + 132, w, "flint created by 2 people", &face_small, 0x6e6e73);
+    ui_text_center(&screen, x, line_y + 154, w, "github.com/ttdvince-collab/flint", &face_small, 0x0066cc);
 }
 
 static void remove_from_z(struct window *window)

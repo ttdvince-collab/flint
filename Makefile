@@ -67,9 +67,9 @@ limine/limine.h:
 	git clone --depth=1 --branch=$(LIMINE_BRANCH) https://github.com/limine-bootloader/limine.git limine
 	$(MAKE) -C limine
 
-$(ASSETS_C): tools/mkassets.py assets/logo.png assets/vinbid.png
+$(ASSETS_C): tools/mkassets.py assets/logo.png assets/vinbid.png assets/panic.png
 	mkdir -p $(dir $@)
-	$(PYTHON) tools/mkassets.py $(FONT) assets/logo.png assets/vinbid.png $@
+	$(PYTHON) tools/mkassets.py $(FONT) assets/logo.png assets/vinbid.png assets/panic.png $@
 
 $(UI_ASSETS_C): tools/mkui.py assets/logo.png assets/vinbid.png $(wildcard assets/dock/*.png) $(wildcard assets/icons/*.png)
 	mkdir -p $(dir $@)

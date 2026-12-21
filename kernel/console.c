@@ -126,21 +126,87 @@ void kprintf(const char *fmt, ...)
     console_write(buffer, length < (int)sizeof(buffer) ? (size_t)length : sizeof(buffer) - 1);
 }
 
+static volatile int panicking;
+
+static const struct {
+    const char *prefix;
+    const char *meaning;
+} panic_meanings[] = {
+    { "page fault", "the kernel touched memory that is not there." },
+    { "general protection", "the kernel did something the processor does not allow." },
+    { "double fault", "something broke while the kernel was already handling another error." },
+    { "divide error", "the kernel tried to divide by zero." },
+    { "invalid opcode", "the processor hit an instruction it does not understand." },
+    { "nmi", "the hardware sent an emergency signal (nmi) that stops everything." },
+    { "machine check", "the processor or memory reported a hardware fault." },
+    { "stack fault", "the kernel ran out of stack space." },
+    { "out of memory", "flint ran out of memory." },
+};
+
+static const char *panic_meaning(const char *message)
+{
+    for (size_t i = 0; i < sizeof(panic_meanings) / sizeof(panic_meanings[0]); i++)
+        if (!strncmp(message, panic_meanings[i].prefix, strlen(panic_meanings[i].prefix)))
+            return panic_meanings[i].meaning;
+    return "the kernel found a problem it could not recover from.";
+}
+
+static void panic_wrapped(const char *text, int x, int y, int scale, uint32_t color)
+{
+    int columns = (screen.width - x - 24) / (FONT_WIDTH * scale);
+    if (columns < 8)
+        columns = 8;
+    char line[256];
+    while (*text) {
+        int length = 0;
+        while (text[length] && text[length] != '\n' && length < columns && length < 255)
+            length++;
+        if (text[length] && text[length] != '\n' && length == columns) {
+            int cut = length;
+            while (cut > 0 && text[cut] != ' ')
+                cut--;
+            if (cut > 0)
+                length = cut;
+        }
+        memcpy(line, text, length);
+        line[length] = 0;
+        gfx_text(&screen, x, y, line, color, scale);
+        y += (FONT_HEIGHT + 4) * scale;
+        text += length;
+        while (*text == ' ' || *text == '\n')
+            text++;
+    }
+}
+
 void panic(const char *fmt, ...)
 {
+    __asm__ volatile("cli");
+    if (__atomic_exchange_n(&panicking, 1, __ATOMIC_SEQ_CST))
+        for (;;)
+            __asm__ volatile("cli; hlt");
+    smp_stop_others();
     char buffer[512];
     va_list args;
     va_start(args, fmt);
     vformat(buffer, sizeof(buffer), fmt, args);
     va_end(args);
-    __asm__ volatile("cli");
     serial_write("\npanic: ", 8);
     serial_write(buffer, strlen(buffer));
     serial_write("\n", 1);
     if (screen.pixels) {
-        gfx_fill(&screen, 0, 0, screen.width, 48, 0xb00020);
-        gfx_text(&screen, 16, 16, "flint panic:", 0xffffff, 1);
-        gfx_text(&screen, 16 + 13 * FONT_WIDTH, 16, buffer, 0xffffff, 1);
+        gfx_fill(&screen, 0, 0, screen.width, screen.height, 0xffffff);
+        const struct flint_color_image *cat = &panic_cat;
+        int x = 24, y = 24;
+        gfx_color_image(&screen, x, y, cat);
+        int text_x = x + cat->width + 20;
+        gfx_text(&screen, text_x, y + cat->height / 2 - FONT_HEIGHT * 3 / 2, "oh shit, a kernel panic", 0x111111, 3);
+        int body_y = y + cat->height + 32;
+        gfx_text(&screen, x, body_y, "what went wrong:", 0x111111, 2);
+        panic_wrapped(panic_meaning(buffer), x, body_y + FONT_HEIGHT * 2 + 16, 2, 0x111111);
+        gfx_text(&screen, x, body_y + FONT_HEIGHT * 6 + 24, "details:", 0x6e6e73, 1);
+        panic_wrapped(buffer, x, body_y + FONT_HEIGHT * 7 + 28, 1, 0xb00020);
+        gfx_text(&screen, x, screen.height - FONT_HEIGHT - 24,
+                 "flint stopped to keep your files safe. turn the computer off and on again to restart.", 0x6e6e73, 1);
     }
     for (;;)
         __asm__ volatile("hlt");

@@ -105,7 +105,7 @@ def c_bytes(values):
 
 
 def main():
-    font_path, logo_path, company_path, output_path = sys.argv[1:5]
+    font_path, logo_path, company_path, panic_path, output_path = sys.argv[1:6]
     glyphs = load_psf(font_path)
     luminance, alpha = logo_layers(logo_path)
     out = ['#include <flint/assets.h>', ""]
@@ -123,6 +123,9 @@ def main():
     mark = color_image(company_path, 36)
     out.append(f"static const unsigned char vinbid_mark_pixels[] = {{\n{c_bytes(mark.tobytes())}\n}};")
     out.append(f"const struct flint_color_image vinbid_mark = {{ {mark.width}, {mark.height}, vinbid_mark_pixels }};")
+    cat = color_image(panic_path, 112)
+    out.append(f"static const unsigned char panic_cat_pixels[] = {{\n{c_bytes(cat.tobytes())}\n}};")
+    out.append(f"const struct flint_color_image panic_cat = {{ {cat.width}, {cat.height}, panic_cat_pixels }};")
     lines = ascii_art(luminance, alpha)
     out.append("const char *const flint_logo_ascii[] = {")
     out.append(",\n".join('"' + line.replace("\\", "\\\\").replace('"', '\\"') + '"' for line in lines) + ",\n0")

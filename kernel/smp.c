@@ -10,6 +10,7 @@
 #define LAPIC_INITIAL 0x380
 #define LAPIC_CURRENT 0x390
 #define LAPIC_DIVIDE 0x3e0
+#define LAPIC_ICR_LOW 0x300
 #define AP_STACK_SIZE 16384
 #define CORE_TIMER_HZ 100
 
@@ -53,6 +54,13 @@ int cpu_index(void)
 int cpu_count(void)
 {
     return online;
+}
+
+void smp_stop_others(void)
+{
+    if (!lapic || online < 2)
+        return;
+    lapic_write(LAPIC_ICR_LOW, (3u << 18) | (4u << 8));
 }
 
 void lapic_eoi(void)
