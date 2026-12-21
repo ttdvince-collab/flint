@@ -9,6 +9,10 @@ static struct process table[MAX_PROCESSES];
 static struct process idle[MAX_CPUS];
 static struct process *running[MAX_CPUS];
 static int next_pid = 1;
+static struct spinlock sched_lock;
+static bool switch_pending[MAX_CPUS];
+
+#define PROC_CLAIMED ((enum flint_proc_state)100)
 
 #define current (running[cpu_index()])
 
@@ -43,12 +47,19 @@ static bool on_some_cpu(const struct process *process)
     return false;
 }
 
-static struct process *free_slot(void)
+static struct process *claim_slot(void)
 {
-    for (int i = 1; i < MAX_PROCESSES; i++)
-        if (table[i].state == PROC_UNUSED)
-            return &table[i];
-    return 0;
+    spin_lock(&sched_lock);
+    struct process *found = 0;
+    for (int i = 1; i < MAX_PROCESSES; i++) {
+        if (table[i].state == PROC_UNUSED) {
+            found = &table[i];
+            found->state = PROC_CLAIMED;
+            break;
+        }
+    }
+    spin_unlock(&sched_lock);
+    return found;
 }
 
 static const char *base_name(const char *path)
@@ -85,8 +96,10 @@ static struct interrupt_frame *initial_frame(struct process *process, uint64_t e
 int proc_spawn(const char *path, const char *args)
 {
     struct file_node *node = fs_find(path);
-    struct process *process = free_slot();
-    if (!node || !process)
+    if (!node)
+        return -1;
+    struct process *process = claim_slot();
+    if (!process)
         return -1;
     process->space = vmm_create_space();
     process->kernel_stack = kmalloc(KERNEL_STACK_SIZE);
@@ -94,18 +107,23 @@ int proc_spawn(const char *path, const char *args)
     uint64_t end;
     if (!process->space || !process->kernel_stack || !elf_load(process->space, node->data, node->size, &entry, &end) ||
         !vmm_map_fresh(process->space, USER_STACK_TOP - USER_STACK_SIZE, USER_STACK_SIZE)) {
+        spin_lock(&sched_lock);
         release(process);
+        spin_unlock(&sched_lock);
         return -1;
     }
     uint64_t args_address = USER_STACK_TOP - ARGS_MAX;
     vmm_copy_out(process->space, args_address, args, strlen(args) + 1);
+    spin_lock(&sched_lock);
     process->pid = next_pid++;
+    spin_unlock(&sched_lock);
     str_copy(process->name, base_name(path), sizeof(process->name));
     process->heap_end = (end + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1);
     process->frame = initial_frame(process, entry, args_address);
     fpu_initial_state(process->fpu);
-    process->state = PROC_READY;
-    return process->pid;
+    int pid = process->pid;
+    __atomic_store_n(&process->state, PROC_READY, __ATOMIC_RELEASE);
+    return pid;
 }
 
 static void reap(void)
@@ -120,7 +138,7 @@ static struct process *pick_next(int cpu, struct process *previous)
     int start = previous >= table && previous < table + MAX_PROCESSES ? (int)(previous - table) : 0;
     for (int offset = 1; offset <= MAX_PROCESSES; offset++) {
         struct process *candidate = &table[(start + offset) % MAX_PROCESSES];
-        if (candidate != &table[0] && candidate->state == PROC_READY)
+        if (candidate != &table[0] && candidate->state == PROC_READY && !on_some_cpu(candidate))
             return candidate;
     }
     return cpu == 0 ? &table[0] : &idle[cpu];
@@ -129,6 +147,8 @@ static struct process *pick_next(int cpu, struct process *previous)
 struct interrupt_frame *proc_schedule(struct interrupt_frame *frame)
 {
     int cpu = cpu_index();
+    spin_lock(&sched_lock);
+    switch_pending[cpu] = true;
     struct process *previous = running[cpu];
     previous->frame = frame;
     __asm__ volatile("fxsave %0" : "=m"(previous->fpu) : : "memory");
@@ -149,53 +169,77 @@ struct interrupt_frame *proc_schedule(struct interrupt_frame *frame)
     return next->frame;
 }
 
+void proc_switch_done(void)
+{
+    int cpu = cpu_index();
+    if (switch_pending[cpu]) {
+        switch_pending[cpu] = false;
+        spin_unlock(&sched_lock);
+    }
+}
+
 void proc_exit(int code)
 {
+    struct process *self = current;
+    tcp_release_owner(self->pid);
+    window_release_owner(self->pid);
+    spin_lock(&sched_lock);
     for (int i = 1; i < MAX_PROCESSES; i++) {
         struct process *waiter = &table[i];
-        if (waiter->state == PROC_WAITING && waiter->wait_pid == current->pid) {
+        if (waiter->state == PROC_WAITING && waiter->wait_pid == self->pid) {
             waiter->frame->rax = (uint64_t)(int64_t)code;
             waiter->state = PROC_READY;
         }
     }
-    memset(current->files, 0, sizeof(current->files));
-    tcp_release_owner(current->pid);
-    window_release_owner(current->pid);
-    current->state = PROC_DEAD;
+    memset(self->files, 0, sizeof(self->files));
+    self->state = PROC_DEAD;
+    spin_unlock(&sched_lock);
 }
 
 void proc_sleep(uint64_t ms)
 {
-    current->wake_tick = timer_ticks() + ms * TIMER_HZ / 1000;
-    current->state = PROC_SLEEPING;
+    struct process *self = current;
+    spin_lock(&sched_lock);
+    self->wake_tick = timer_ticks() + ms * TIMER_HZ / 1000;
+    self->state = PROC_SLEEPING;
+    spin_unlock(&sched_lock);
 }
 
 int proc_wait(int pid)
 {
+    struct process *self = current;
+    int result = -1;
+    spin_lock(&sched_lock);
     for (int i = 1; i < MAX_PROCESSES; i++) {
         struct process *target = &table[i];
-        if (target->pid == pid && target != current && target->state != PROC_UNUSED && target->state != PROC_DEAD) {
-            current->wait_pid = pid;
-            current->state = PROC_WAITING;
-            return 0;
+        if (target->pid == pid && target != self && target->state != PROC_UNUSED && target->state != PROC_DEAD &&
+            target->state != PROC_CLAIMED) {
+            self->wait_pid = pid;
+            self->state = PROC_WAITING;
+            result = 0;
+            break;
         }
     }
-    return -1;
+    spin_unlock(&sched_lock);
+    return result;
 }
 
 void proc_wake_sleepers(void)
 {
     uint64_t now = timer_ticks();
+    spin_lock(&sched_lock);
     for (int i = 1; i < MAX_PROCESSES; i++)
         if (table[i].state == PROC_SLEEPING && table[i].wake_tick <= now)
             table[i].state = PROC_READY;
+    spin_unlock(&sched_lock);
 }
 
 int proc_list(struct flint_proc_info *out, int max)
 {
     int count = 0;
+    spin_lock(&sched_lock);
     for (int i = 0; i < MAX_PROCESSES && count < max; i++) {
-        if (table[i].state == PROC_UNUSED || table[i].state == PROC_DEAD)
+        if (table[i].state == PROC_UNUSED || table[i].state == PROC_DEAD || table[i].state == PROC_CLAIMED)
             continue;
         out[count].pid = table[i].pid;
         out[count].state = table[i].state;
@@ -204,6 +248,7 @@ int proc_list(struct flint_proc_info *out, int max)
         out[count].switches = table[i].switches;
         count++;
     }
+    spin_unlock(&sched_lock);
     return count;
 }
 

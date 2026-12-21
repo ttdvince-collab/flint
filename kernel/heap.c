@@ -10,6 +10,7 @@ struct block {
 #define HEADER ((sizeof(struct block) + ALIGNMENT - 1) & ~(size_t)(ALIGNMENT - 1))
 
 static struct block *first_block;
+static struct spinlock heap_lock;
 
 void heap_init(size_t bytes)
 {
@@ -23,9 +24,8 @@ void heap_init(size_t bytes)
     first_block->next = 0;
 }
 
-void *kmalloc(size_t size)
+static void *allocate(size_t size)
 {
-    size = (size + ALIGNMENT - 1) & ~(size_t)(ALIGNMENT - 1);
     for (struct block *block = first_block; block; block = block->next) {
         if (!block->free || block->size < size)
             continue;
@@ -43,6 +43,15 @@ void *kmalloc(size_t size)
     return 0;
 }
 
+void *kmalloc(size_t size)
+{
+    size = (size + ALIGNMENT - 1) & ~(size_t)(ALIGNMENT - 1);
+    spin_lock(&heap_lock);
+    void *pointer = allocate(size);
+    spin_unlock(&heap_lock);
+    return pointer;
+}
+
 void *kzalloc(size_t size)
 {
     void *pointer = kmalloc(size);
@@ -56,6 +65,7 @@ void kfree(void *pointer)
     if (!pointer)
         return;
     struct block *block = (struct block *)((uint8_t *)pointer - HEADER);
+    spin_lock(&heap_lock);
     block->free = true;
     for (block = first_block; block; block = block->next) {
         while (block->free && block->next && block->next->free) {
@@ -63,4 +73,5 @@ void kfree(void *pointer)
             block->next = block->next->next;
         }
     }
+    spin_unlock(&heap_lock);
 }

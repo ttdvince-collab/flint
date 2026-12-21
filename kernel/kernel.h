@@ -80,6 +80,22 @@ void kprintf(const char *fmt, ...);
 __attribute__((noreturn)) void panic(const char *fmt, ...);
 
 #define MAX_CPUS 16
+
+struct spinlock {
+    volatile int value;
+};
+
+static inline void spin_lock(struct spinlock *lock)
+{
+    while (__atomic_exchange_n(&lock->value, 1, __ATOMIC_ACQUIRE))
+        while (__atomic_load_n(&lock->value, __ATOMIC_RELAXED))
+            __asm__ volatile("pause");
+}
+
+static inline void spin_unlock(struct spinlock *lock)
+{
+    __atomic_store_n(&lock->value, 0, __ATOMIC_RELEASE);
+}
 #define CORE_TIMER_VECTOR 0x40
 #define SPURIOUS_VECTOR 0xff
 
@@ -93,6 +109,9 @@ int cpu_count(void);
 void lapic_eoi(void);
 void smp_start(void);
 void smp_stop_others(void);
+void proc_switch_done(void);
+extern struct spinlock fb_lock;
+void interrupt_finish(void);
 void proc_cpu_start(int cpu);
 void fpu_initial_state(uint8_t *state);
 void tss_set_kernel_stack(uint64_t top);

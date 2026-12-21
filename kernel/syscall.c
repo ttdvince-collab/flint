@@ -2,7 +2,7 @@
 
 #define MAX_ALLOC (64ULL * 1024 * 1024)
 
-static bool reschedule;
+static bool reschedule[MAX_CPUS];
 
 static bool user_range(uint64_t address, size_t length)
 {
@@ -38,7 +38,7 @@ static struct open_file *file_for(int fd)
 static int64_t sys_exit(int code)
 {
     proc_exit(code);
-    reschedule = true;
+    reschedule[cpu_index()] = true;
     return 0;
 }
 
@@ -141,14 +141,14 @@ static int64_t sys_spawn(uint64_t path_address, uint64_t args_address)
 static int64_t sys_wait(int pid)
 {
     int result = proc_wait(pid);
-    reschedule = proc_current()->state == PROC_WAITING;
+    reschedule[cpu_index()] = proc_current()->state == PROC_WAITING;
     return result;
 }
 
 static int64_t sys_sleep(uint64_t ms)
 {
     proc_sleep(ms);
-    reschedule = true;
+    reschedule[cpu_index()] = true;
     return 0;
 }
 
@@ -191,8 +191,10 @@ static int64_t sys_fb_present(uint64_t pixels, int x, int y, int w, int h)
         h = screen->height - y;
     if (w <= 0 || h <= 0)
         return 0;
+    spin_lock(&fb_lock);
     console_detach();
     fb_blit_user((const uint32_t *)pixels, x, y, w, h);
+    spin_unlock(&fb_lock);
     return 0;
 }
 
@@ -373,7 +375,7 @@ static int64_t invoke(struct interrupt_frame *f)
     case SYS_WAIT:
         return sys_wait((int)f->rdi);
     case SYS_YIELD:
-        reschedule = true;
+        reschedule[cpu_index()] = true;
         return 0;
     case SYS_SLEEP:
         return sys_sleep(f->rdi);
@@ -442,9 +444,10 @@ static int64_t invoke(struct interrupt_frame *f)
 
 struct interrupt_frame *syscall_dispatch(struct interrupt_frame *frame)
 {
-    reschedule = false;
+    int cpu = cpu_index();
+    reschedule[cpu] = false;
     frame->rax = (uint64_t)invoke(frame);
-    if (reschedule)
+    if (reschedule[cpu])
         return proc_schedule(frame);
     return frame;
 }

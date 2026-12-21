@@ -1,6 +1,7 @@
 bits 64
 
 extern interrupt_dispatch
+extern interrupt_finish
 global isr_stub_table
 
 section .text
@@ -25,6 +26,7 @@ isr_common:
     mov rdi, rsp
     call interrupt_dispatch
     mov rsp, rax
+    call interrupt_finish
     pop r15
     pop r14
     pop r13

@@ -32,7 +32,7 @@ static struct tss tss[MAX_CPUS];
 static struct idt_gate idt[256];
 static uint8_t double_fault_stacks[MAX_CPUS][8192] __attribute__((aligned(16)));
 static volatile uint64_t ticks;
-static volatile int kernel_lock;
+static struct spinlock big_lock;
 
 static const char *const exception_names[32] = {
     "divide error", "debug", "nmi", "breakpoint", "overflow", "bound range", "invalid opcode",
@@ -136,17 +136,6 @@ void idt_load(void)
     __asm__ volatile("lidt %0" : : "m"(pointer));
 }
 
-static void lock_kernel(void)
-{
-    while (__atomic_exchange_n(&kernel_lock, 1, __ATOMIC_ACQUIRE))
-        while (__atomic_load_n(&kernel_lock, __ATOMIC_RELAXED))
-            __asm__ volatile("pause");
-}
-
-static void unlock_kernel(void)
-{
-    __atomic_store_n(&kernel_lock, 0, __ATOMIC_RELEASE);
-}
 
 void pic_init(void)
 {
@@ -239,10 +228,44 @@ static struct interrupt_frame *dispatch(struct interrupt_frame *frame)
     }
 }
 
+static bool needs_big_lock(const struct interrupt_frame *frame)
+{
+    if (frame->vector == CORE_TIMER_VECTOR || frame->vector == SPURIOUS_VECTOR)
+        return false;
+    if (frame->vector != 0x80)
+        return true;
+    switch (frame->rax) {
+    case SYS_GETPID:
+    case SYS_UPTIME:
+    case SYS_TIME:
+    case SYS_YIELD:
+    case SYS_SLEEP:
+    case SYS_ALLOC:
+    case SYS_FB_INFO:
+    case SYS_FB_PRESENT:
+    case SYS_WIN_PRESENT:
+    case SYS_WIN_POLL:
+    case SYS_WIN_SEND:
+    case SYS_WIN_LIST:
+    case SYS_WIN_BLIT:
+        return false;
+    default:
+        return true;
+    }
+}
+
 struct interrupt_frame *interrupt_dispatch(struct interrupt_frame *frame)
 {
-    lock_kernel();
+    bool big = needs_big_lock(frame);
+    if (big)
+        spin_lock(&big_lock);
     struct interrupt_frame *next = dispatch(frame);
-    unlock_kernel();
+    if (big)
+        spin_unlock(&big_lock);
     return next;
+}
+
+void interrupt_finish(void)
+{
+    proc_switch_done();
 }

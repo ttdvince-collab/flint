@@ -10,6 +10,7 @@ static int text_top;
 static int cursor_x;
 static int cursor_y;
 static bool attached;
+struct spinlock fb_lock;
 static char ring[RING_SIZE];
 static uint64_t ring_written;
 
@@ -96,12 +97,14 @@ static void console_draw(char c)
 void console_write(const char *text, size_t length)
 {
     serial_write(text, length);
+    spin_lock(&fb_lock);
     for (size_t i = 0; i < length; i++) {
         ring[ring_written % RING_SIZE] = text[i];
         ring_written++;
         if (attached)
             console_draw(text[i]);
     }
+    spin_unlock(&fb_lock);
 }
 
 size_t console_read(char *buffer, size_t length, uint64_t *position)

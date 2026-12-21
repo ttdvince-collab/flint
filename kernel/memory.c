@@ -81,7 +81,9 @@ void pmm_init(void)
     used_pages = (bitmap_bytes + PAGE_SIZE - 1) / PAGE_SIZE + 1;
 }
 
-uint64_t pmm_alloc_contiguous(size_t pages)
+static struct spinlock pmm_lock;
+
+static uint64_t allocate_pages(size_t pages)
 {
     uint64_t run = 0;
     for (uint64_t offset = 0; offset < page_count; offset++) {
@@ -104,6 +106,14 @@ uint64_t pmm_alloc_contiguous(size_t pages)
     return 0;
 }
 
+uint64_t pmm_alloc_contiguous(size_t pages)
+{
+    spin_lock(&pmm_lock);
+    uint64_t phys = allocate_pages(pages);
+    spin_unlock(&pmm_lock);
+    return phys;
+}
+
 uint64_t pmm_alloc(void)
 {
     return pmm_alloc_contiguous(1);
@@ -112,10 +122,12 @@ uint64_t pmm_alloc(void)
 void pmm_free(uint64_t phys)
 {
     uint64_t page = phys / PAGE_SIZE;
+    spin_lock(&pmm_lock);
     if (page < page_count && page_used(page)) {
         set_page(page, false);
         used_pages--;
     }
+    spin_unlock(&pmm_lock);
 }
 
 uint64_t pmm_total_bytes(void)

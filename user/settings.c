@@ -122,6 +122,8 @@ static void draw_account(int x, int y)
             accounts_persistent() ? "Saved on the FLINT disk" : "Kept until shutdown, no FLINT disk", &face_small,
             0x86868b);
     label(x + content_x(), y + 120, "Photo");
+    ui_text(&screen, x + content_x() + 56, y + 122,
+            "Click one to use it. Save more from the browser.", &face_small, 0x86868b);
     for (int i = 0; i < photo_count; i++) {
         struct account choice = *user;
         str_copy(choice.photo, photo_paths[i], sizeof(choice.photo));
