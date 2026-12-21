@@ -89,7 +89,8 @@ static uint16_t ec_data = 0x62;
 static uint16_t ec_command = 0x66;
 static struct node *ec_node;
 static struct node *lid_node;
-static struct node *battery_node;
+static struct node *battery_nodes[4];
+static int battery_count;
 static struct node *adapter_node;
 static bool aml_ready;
 static struct flint_power_status status;
@@ -2015,8 +2016,8 @@ static void scan_devices(struct node *n, int depth)
                 ec_node = c;
             else if (!lid_node && has_id(c, "PNP0C0D"))
                 lid_node = c;
-            else if (!battery_node && has_id(c, "PNP0C0A"))
-                battery_node = c;
+            else if (battery_count < 4 && has_id(c, "PNP0C0A"))
+                battery_nodes[battery_count++] = c;
             else if (!adapter_node && has_id(c, "ACPI0003"))
                 adapter_node = c;
         }
@@ -2073,29 +2074,21 @@ static void explain(const char *what, struct obj *value)
     bad_opcode = -1;
 }
 
-static void read_battery(void)
+static bool battery_reading(struct node *battery)
 {
-    status.battery_present = 0;
-    if (!battery_node)
-        return;
-    uint64_t sta = device_status(battery_node);
-    if (!polling)
-        kprintf("acpi: battery %c%c%c%c status %x\n", battery_node->name[0], battery_node->name[1],
-                battery_node->name[2], battery_node->name[3], (unsigned)sta);
-    if (!(sta & 0x10))
-        return;
-    struct obj *info = child_named(battery_node, "_BIX") ? evaluate(battery_node, "_BIX") : 0;
+    struct obj *info = child_named(battery, "_BIX") ? evaluate(battery, "_BIX") : 0;
     uint32_t full_index = 3;
-    if (child_named(battery_node, "_BIX"))
+    if (child_named(battery, "_BIX"))
         explain("battery _BIX", info);
     if (!info || info->type != T_PKG) {
         obj_drop(info);
-        info = evaluate(battery_node, "_BIF");
+        info = evaluate(battery, "_BIF");
         full_index = 2;
         explain("battery _BIF", info);
     }
-    struct obj *state = evaluate(battery_node, "_BST");
+    struct obj *state = evaluate(battery, "_BST");
     explain("battery _BST", state);
+    bool found = false;
     if (info && info->type == T_PKG && state && state->type == T_PKG && state->length >= 3 &&
         info->length > full_index) {
         uint64_t full = to_int(info->items[full_index]);
@@ -2103,15 +2096,39 @@ static void read_battery(void)
             full = to_int(info->items[full_index - 1]);
         uint64_t remaining = to_int(state->items[2]);
         uint64_t flags = to_int(state->items[0]);
-        if (full && full != 0xffffffffu && remaining != 0xffffffffu) {
+        if (!polling)
+            kprintf("acpi: battery full %u, left %u, flags %x\n", (unsigned)full, (unsigned)remaining,
+                    (unsigned)flags);
+        if (full && full != 0xffffffffu && remaining != 0xffffffffu && remaining <= full + full / 4) {
             uint64_t percent = remaining * 100 / full;
             status.battery_present = 1;
             status.battery_percent = (uint8_t)(percent > 100 ? 100 : percent);
             status.charging = (flags & 2) ? 1 : 0;
+            found = true;
         }
     }
     obj_drop(info);
     obj_drop(state);
+    return found;
+}
+
+static void read_battery(void)
+{
+    status.battery_present = 0;
+    uint64_t sta[4];
+    for (int i = 0; i < battery_count; i++) {
+        struct node *b = battery_nodes[i];
+        sta[i] = device_status(b);
+        if (!polling)
+            kprintf("acpi: battery %c%c%c%c status %x\n", b->name[0], b->name[1], b->name[2], b->name[3],
+                    (unsigned)sta[i]);
+    }
+    for (int i = 0; i < battery_count; i++)
+        if ((sta[i] & 0x10) && battery_reading(battery_nodes[i]))
+            return;
+    for (int i = 0; i < battery_count; i++)
+        if (!(sta[i] & 0x10) && battery_reading(battery_nodes[i]))
+            return;
 }
 
 static void read_lid(void)
