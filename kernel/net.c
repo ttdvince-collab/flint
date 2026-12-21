@@ -40,6 +40,7 @@ static uint16_t dns_id;
 static uint64_t dns_sent;
 static int dns_tries;
 static uint8_t receive_frame[2048];
+static uint64_t bad_checksums;
 
 uint32_t checksum_add(uint32_t sum, const void *data, size_t length)
 {
@@ -348,6 +349,22 @@ static void ip_receive(const uint8_t *packet, size_t length)
     uint32_t destination = get32(packet + 16);
     if (config.ip && destination != config.ip && destination != BROADCAST)
         return;
+    if (checksum_finish(checksum_add(0, packet, header)) != 0) {
+        bad_checksums++;
+        return;
+    }
+    if (packet[9] == IP_PROTOCOL_TCP || (packet[9] == IP_PROTOCOL_UDP && get16(packet + header + 6))) {
+        uint32_t sum = checksum_add(0, packet + 12, 8);
+        sum += packet[9];
+        sum += (uint32_t)(total - header);
+        sum = checksum_add(sum, packet + header, total - header);
+        if (checksum_finish(sum) != 0) {
+            bad_checksums++;
+            if (bad_checksums == 1 || bad_checksums % 100 == 0)
+                kprintf("net: dropped %u packets with damaged data\n", (unsigned)bad_checksums);
+            return;
+        }
+    }
     if (packet[9] == IP_PROTOCOL_UDP)
         udp_receive(packet + header, total - header);
     else if (packet[9] == IP_PROTOCOL_TCP && config.ip)

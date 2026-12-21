@@ -1050,6 +1050,32 @@ static void handle_mpdu(const uint8_t *payload, size_t length)
     if (protected_frame && (security != 2 || !(status & 0x40)))
         return;
     static uint8_t ethernet[RX_FRAME_BYTES];
+    if ((control & 0x0080) && bytes >= 26 && (frame[24] & 0x80)) {
+        size_t at = 26 + ((control & 0x8000) ? 4 : 0) + (protected_frame ? 8 : 0);
+        size_t limit = protected_frame && bytes >= 8 ? bytes - 8 : bytes;
+        while (at + 14 + 8 <= limit) {
+            const uint8_t *sub = frame + at;
+            size_t length = (size_t)sub[12] << 8 | sub[13];
+            if (at + 14 + length > limit || length < 8)
+                break;
+            const uint8_t *body = sub + 14;
+            if (body[0] == 0xaa && body[1] == 0xaa && body[2] == 0x03 && length - 6 + 12 <= sizeof(ethernet)) {
+                memcpy(ethernet, sub, 12);
+                memcpy(ethernet + 12, body + 6, length - 6);
+                size_t frame_length = 12 + length - 6;
+                if (ethernet[12] == 0x88 && ethernet[13] == 0x8e) {
+                    if (frame_length - 14 <= sizeof(eapol_buffer) && !eapol_length) {
+                        memcpy(eapol_buffer, ethernet + 14, frame_length - 14);
+                        eapol_length = frame_length - 14;
+                    }
+                } else if (connected_data) {
+                    queue_rx_frame(ethernet, frame_length);
+                }
+            }
+            at += (14 + length + 3) & ~(size_t)3;
+        }
+        return;
+    }
     size_t size = dot11_to_ethernet(ethernet, sizeof(ethernet), frame, bytes, protected_frame ? 8 : 0);
     if (size < 14)
         return;
