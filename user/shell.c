@@ -52,20 +52,40 @@ static void command_ls(int argc, char **argv)
     }
 }
 
+static bool line_has(const char *line, size_t length, const char *word)
+{
+    size_t size = strlen(word);
+    for (size_t i = 0; i + size <= length; i++)
+        if (!strncmp(line + i, word, size))
+            return true;
+    return false;
+}
+
 static void command_dmesg(int argc, char **argv)
 {
-    (void)argc;
-    (void)argv;
-    size_t capacity = 65536;
+    size_t capacity = 131072;
     char *log = malloc(capacity);
     if (!log)
         return;
+    memset(log, 0, capacity);
     size_t used = 0;
     uint64_t position = 0;
     size_t count;
     while (used < capacity && (count = console_read(log + used, capacity - used, &position)) > 0)
         used += count;
-    write(1, log, used);
+    if (argc < 2) {
+        write(1, log, used);
+        free(log);
+        return;
+    }
+    size_t start = 0;
+    for (size_t i = 0; i < used; i++) {
+        if (log[i] != '\n')
+            continue;
+        if (line_has(log + start, i - start, argv[1]))
+            write(1, log + start, i + 1 - start);
+        start = i + 1;
+    }
     free(log);
 }
 

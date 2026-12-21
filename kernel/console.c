@@ -1,7 +1,7 @@
 #include "kernel.h"
 
 #define COM1 0x3f8
-#define RING_SIZE 16384
+#define RING_SIZE 65536
 #define TEXT_COLOR 0x5a5f6e
 #define BACKGROUND 0xffffff
 
