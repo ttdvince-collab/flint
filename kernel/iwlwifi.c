@@ -1454,6 +1454,10 @@ static bool run_calibration(char *step, size_t step_size)
     }
     kprintf("wifi: address %x:%x:%x:%x:%x:%x\n", mac_address[0], mac_address[1], mac_address[2], mac_address[3],
             mac_address[4], mac_address[5]);
+    uint8_t coex[8];
+    put32(coex, 1);
+    put32(coex + 4, 0x15);
+    send_command(0, 0x9b, coex, sizeof(coex), 0, 0, 500);
     if (!command_ok("antenna setup", step, step_size, send_command(0, 0x98, antennas, 4, 0, 0, 500)))
         return false;
     init_complete = false;
@@ -1571,7 +1575,7 @@ static bool configure_runtime(char *step, size_t step_size)
         return false;
     uint8_t power[4] = { 0, 0, 0, 0 };
     send_command(0, 0x77, power, sizeof(power), 0, 0, 500);
-    uint8_t mcc[32];
+    uint8_t mcc[28];
     memset(mcc, 0, sizeof(mcc));
     put16(mcc, 0x5a5a);
     mcc[2] = 0x10;
@@ -1592,7 +1596,7 @@ static bool configure_runtime(char *step, size_t step_size)
     config[0x1b] = 90;
     memcpy(config + 0x1c, mac_address, 6);
     config[0x22] = 1;
-    config[0x23] = 0;
+    config[0x23] = 0x0f;
     memcpy(config + 0x24, scan_channels, sizeof(scan_channels));
     if (!command_ok("scan setup", step, step_size, send_command(1, 0x0c, config, sizeof(config), 0, 0, 500)))
         return false;
