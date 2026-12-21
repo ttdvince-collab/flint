@@ -38,6 +38,18 @@ void wifi_add_network(const char *ssid, int signal, bool secure, int channel)
     network->channel = (uint8_t)channel;
 }
 
+void wifi_scan_finished(void)
+{
+    wifi_set_state(WIFI_READY, "Found %d network%s. Pick one and type its password.", info.network_count,
+                   info.network_count == 1 ? "" : "s");
+}
+
+void wifi_poll(void)
+{
+    if (info.state >= WIFI_READY)
+        iwl_poll();
+}
+
 void wifi_init(void)
 {
     info.state = WIFI_ABSENT;
