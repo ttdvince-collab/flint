@@ -130,14 +130,15 @@ now). Install downloads the app from the repository onto the FLINT disk as `<nam
 shows up in Files under Applications, and Open and Remove are in the App Store.
 
 The Music app (type `music`, or open a `.wav` file from Files) plays 8-bit and 16-bit WAV files
-at any sample rate through an Intel HD Audio card. `sounds/chime.wav` is a short test sound. In
+at any sample rate through an Intel HD Audio card. In
 QEMU add `-audiodev dsound,id=snd -device intel-hda -device hda-duplex,audiodev=snd` on Windows.
 
 In the browser, right-click a picture to save it to the FLINT disk. Saved pictures appear first
 among the account photos in Settings > Account.
 
 The Files sidebar switches between Home, Applications (`bin/`), System (`system/`: the kernel, the boot
-configuration and the license) and Disk (`disk/`), and the mouse wheel scrolls the list. Click a file to open it: text opens in Notes, pictures in Preview, and
+configuration and the license) and Disk (`disk/`), and the mouse wheel scrolls the list. Drag a file onto the terminal to type its path at the prompt (quoted if it has spaces), like
+on Linux. Click a file to open it: text opens in Notes, pictures in Preview, and
 programs run. Notes saves with the Save button; save into `disk/` to keep the file. Drag windows by their
 title bars. The red button closes a window, the yellow one hides it, and the green one makes a
 built-in window fill the screen. The dock at the bottom opens Files, Terminal, the browser,

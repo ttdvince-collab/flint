@@ -54,6 +54,10 @@ static int drag_dx;
 static int drag_dy;
 static char input[INPUT_MAX];
 static int input_length;
+static char pressed_file[FLINT_NAME_MAX];
+static int press_x;
+static int press_y;
+static bool file_dragging;
 static bool dirty = true;
 static struct window windows[MAX_WINDOWS];
 static int z_order[MAX_WINDOWS];
@@ -239,11 +243,29 @@ static void click_files(int x, int y)
     }
     if (y < FILE_HEADER)
         return;
-    char name[FLINT_NAME_MAX];
-    if (place_entry(files_scroll + (y - FILE_HEADER) / FILE_ROW, name, sizeof(name)) < 0)
+    if (place_entry(files_scroll + (y - FILE_HEADER) / FILE_ROW, pressed_file, sizeof(pressed_file)) < 0) {
+        pressed_file[0] = 0;
         return;
-    if (open_file(name) < 0)
-        printf("files: cannot open %s\n", name);
+    }
+    press_x = mouse_x;
+    press_y = mouse_y;
+    file_dragging = false;
+}
+
+static void draw_file_drag(void)
+{
+    const char *name = pressed_file;
+    for (const char *c = pressed_file; *c; c++)
+        if (*c == '/')
+            name = c + 1;
+    int w = ui_text_width(&face_ui, name) + 46;
+    int x = mouse_x + 14;
+    int y = mouse_y + 10;
+    ui_shadow(&screen, x, y, w, 30, 8, 12, 80, 3);
+    ui_round_tint(&screen, x, y, w, 30, 8, 0xffffff, 235);
+    bool program = !strncmp(pressed_file, "bin/", 4) || app_file(pressed_file);
+    ui_icon(&screen, x + 8, y + 5, program ? &icon_program : image_file(pressed_file) ? &icon_image : &icon_file, 0);
+    ui_text(&screen, x + 36, y + 7, name, &face_ui, 0x1d1d1f);
 }
 
 static void about_line(int x, int y, int w, const char *label, const char *value)
@@ -931,6 +953,8 @@ static void render(void)
     draw_dock();
     if (menu_open)
         draw_menu();
+    if (file_dragging)
+        draw_file_drag();
     draw_cursor();
     fb_present(screen.pixels, 0, 0, screen.width, screen.height);
 }
@@ -1153,6 +1177,37 @@ static void click_desktop(int buttons)
         click_windows(buttons);
 }
 
+static void drop_into_terminal(const char *path)
+{
+    bool quote = false;
+    for (const char *c = path; *c; c++)
+        if (*c == ' ' || *c == '\'' || *c == '"')
+            quote = true;
+    char text[FLINT_NAME_MAX + 4];
+    format(text, sizeof(text), quote ? "'%s' " : "%s ", path);
+    if (input_length && input[input_length - 1] != ' ' && input_length < INPUT_MAX - 1)
+        input[input_length++] = ' ';
+    for (const char *c = text; *c && input_length < INPUT_MAX - 1; c++)
+        input[input_length++] = *c;
+    input[input_length] = 0;
+    windows[WINDOW_TERMINAL].visible = true;
+    raise_window(&windows[WINDOW_TERMINAL]);
+}
+
+static void finish_file_press(void)
+{
+    if (file_dragging) {
+        struct window *target = window_at_cursor();
+        if (target == &windows[WINDOW_TERMINAL])
+            drop_into_terminal(pressed_file);
+    } else if (open_file(pressed_file) < 0) {
+        printf("files: cannot open %s\n", pressed_file);
+    }
+    pressed_file[0] = 0;
+    file_dragging = false;
+    dirty = true;
+}
+
 static void handle_mouse(const struct flint_event *event)
 {
     mouse_x += event->dx;
@@ -1179,6 +1234,15 @@ static void handle_mouse(const struct flint_event *event)
     }
     if (captured && (released || event->dx || event->dy))
         send_mouse(captured, event->buttons, 0);
+    if (pressed_file[0] && (event->buttons & MOUSE_LEFT) && !file_dragging) {
+        int dx = mouse_x - press_x;
+        int dy = mouse_y - press_y;
+        file_dragging = dx * dx + dy * dy > 36;
+    }
+    if (file_dragging)
+        dirty = true;
+    if (released && pressed_file[0])
+        finish_file_press();
     if (released) {
         dragging = 0;
         captured = 0;
