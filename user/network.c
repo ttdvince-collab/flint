@@ -48,12 +48,12 @@ static void wired_text(char *out, size_t size)
 
 int network_panel_height(void)
 {
-    return 120 + SHOWN * ROW + 90;
+    return 176 + SHOWN * ROW + 70;
 }
 
 static int list_top(void)
 {
-    return 124;
+    return 176;
 }
 
 static int bottom_top(void)
@@ -73,7 +73,7 @@ void network_panel_draw(struct surface *s, int x, int y, int width, bool dark)
     ui_text(s, x, y + 22, line, &face_small, quiet);
     ui_text(s, x, y + 50, wifi.chip[0] ? wifi.chip : "Wi-Fi", &face_ui_bold, text);
     const char *status = wifi.status[0] ? wifi.status : "No Wi-Fi chip found";
-    for (int row = 0; row < 3 && *status; row++) {
+    for (int row = 0; row < 7 && *status; row++) {
         str_copy(line, status, sizeof(line));
         int fit = ui_fit(&face_small, line, width - 96);
         if (status[fit]) {
@@ -84,7 +84,7 @@ void network_panel_draw(struct surface *s, int x, int y, int width, bool dark)
                 fit = cut;
         }
         line[fit] = 0;
-        ui_text(s, x, y + 72 + row * 15, line, &face_small, quiet);
+        ui_text(s, x, y + 72 + row * 14, line, &face_small, quiet);
         status += fit;
         while (*status == ' ')
             status++;

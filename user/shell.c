@@ -9,7 +9,7 @@ static void command_help(int argc, char **argv)
 {
     (void)argc;
     (void)argv;
-    puts("commands: help ls cat open write cp rm chmod whoami ps run net lsdev echo uptime clear reboot shutdown");
+    puts("commands: help ls cat open write cp rm chmod whoami ps run net wifi dmesg lsdev echo uptime clear reboot shutdown");
     puts("programs: fetch web browser hello crash panic");
     puts("any program in bin/ can be started by name, for example: web example.com");
 }
@@ -50,6 +50,36 @@ static void command_ls(int argc, char **argv)
         else
             printf("  %-36s %ld bytes\n", name, size);
     }
+}
+
+static void command_dmesg(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    size_t capacity = 65536;
+    char *log = malloc(capacity);
+    if (!log)
+        return;
+    size_t used = 0;
+    uint64_t position = 0;
+    size_t count;
+    while (used < capacity && (count = console_read(log + used, capacity - used, &position)) > 0)
+        used += count;
+    write(1, log, used);
+    free(log);
+}
+
+static void command_wifi(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    struct flint_wifi_info info;
+    if (wifi_info(&info) < 0) {
+        puts("wifi: no information");
+        return;
+    }
+    printf("chip: %s\n", info.chip[0] ? info.chip : "none found");
+    printf("status: %s\n", info.status);
 }
 
 static void command_whoami(int argc, char **argv)
@@ -279,7 +309,7 @@ struct command {
 };
 
 static const struct command commands[] = {
-    { "help", command_help }, { "ls", command_ls }, { "whoami", command_whoami }, { "chmod", command_chmod },         { "cat", command_cat },
+    { "help", command_help }, { "ls", command_ls }, { "whoami", command_whoami }, { "dmesg", command_dmesg }, { "wifi", command_wifi }, { "chmod", command_chmod },         { "cat", command_cat },
     { "write", command_write }, { "cp", command_cp }, { "open", command_open }, { "rm", command_rm },       { "ps", command_ps },
     { "echo", command_echo },   { "uptime", command_uptime }, { "clear", command_clear },
     { "run", command_run },     { "net", command_net },       { "lsdev", command_lsdev },
