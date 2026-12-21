@@ -80,7 +80,18 @@ void pci_init(void)
             }
         }
     }
-    kprintf("pci: %d devices\n", device_count);
+    int bridges = 0;
+    for (int i = 0; i < device_count; i++) {
+        struct pci_device *dev = &devices[i];
+        if (dev->class != 0x06 || dev->subclass != 0x04)
+            continue;
+        uint32_t command = pci_read(dev, 0x04);
+        if ((command & 0x6) != 0x6) {
+            pci_write(dev, 0x04, (command & 0xffff) | 0x6);
+            bridges++;
+        }
+    }
+    kprintf("pci: %d devices, bus mastering turned on for %d bridges\n", device_count, bridges);
 }
 
 struct pci_device *pci_find_id(const uint32_t *ids, size_t count)
