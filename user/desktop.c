@@ -1,4 +1,5 @@
 #include <math.h>
+#include <stdlib.h>
 
 #include "desktop.h"
 #include "shell.h"
@@ -79,9 +80,6 @@ static enum blank_state blank;
 static uint64_t last_input;
 static uint64_t fade_start;
 static uint32_t *fade_pixels;
-static uint32_t under_cursor[32 * 32];
-static int under_x;
-static int under_y;
 static int last_minute = -1;
 static uint64_t bounce_start[DOCK_COUNT];
 static bool near_dock;
@@ -899,52 +897,169 @@ static void draw_dock(void)
         draw_tooltip(hover, lefts[hover] + sizes[hover] / 2, baseline - sizes[hover] - bounce_offset(hover));
 }
 
-static void cursor_rect(int *x, int *y, int *w, int *h)
-{
-    *x = mouse_x - 2;
-    *y = mouse_y - 2;
-    *w = cursor_arrow.width;
-    *h = cursor_arrow.height;
-}
+#define TRAIL_POINTS 8
+#define TRAIL_MS 90
+#define TRAIL_SPEED 18
+#define TRAIL_LIMIT 640
 
-static void copy_under(bool save)
+struct trail_point {
+    int x;
+    int y;
+    uint64_t time;
+};
+
+static struct trail_point trail[TRAIL_POINTS];
+static int trail_count;
+static int last_x = -1;
+static int last_y = -1;
+static uint32_t *saved_pixels;
+static int saved_x, saved_y, saved_w, saved_h;
+
+static void ghost(int x, int y, int alpha)
 {
     for (int row = 0; row < cursor_arrow.height; row++) {
-        int py = under_y + row;
+        int py = y + row;
         if (py < 0 || py >= screen.height)
             continue;
         for (int column = 0; column < cursor_arrow.width; column++) {
-            int px = under_x + column;
+            int px = x + column;
             if (px < 0 || px >= screen.width)
                 continue;
-            uint32_t *pixel = &screen.pixels[(size_t)py * screen.width + px];
-            uint32_t *saved = &under_cursor[row * cursor_arrow.width + column];
-            if (save)
-                *saved = *pixel;
-            else
-                *pixel = *saved;
+            const unsigned char *pixel =
+                cursor_arrow.pixels + (size_t)(row * cursor_arrow.width + column) * cursor_arrow.channels;
+            int a = cursor_arrow.channels == 4 ? pixel[3] * alpha / 255 : pixel[0] * alpha / 255;
+            if (!a)
+                continue;
+            uint32_t color = cursor_arrow.channels == 4
+                                 ? (uint32_t)pixel[0] << 16 | (uint32_t)pixel[1] << 8 | pixel[2]
+                                 : 0;
+            uint32_t *dest = &screen.pixels[(size_t)py * screen.width + px];
+            uint32_t d = *dest;
+            uint32_t r = (((color >> 16) & 255) * a + ((d >> 16) & 255) * (255 - a)) / 255;
+            uint32_t g = (((color >> 8) & 255) * a + ((d >> 8) & 255) * (255 - a)) / 255;
+            uint32_t bl = ((color & 255) * a + (d & 255) * (255 - a)) / 255;
+            *dest = r << 16 | g << 8 | bl;
         }
     }
 }
 
+static void record_trail(void)
+{
+    uint64_t now = uptime_ms();
+    int keep = 0;
+    for (int i = 0; i < trail_count; i++)
+        if (now - trail[i].time < TRAIL_MS)
+            trail[keep++] = trail[i];
+    trail_count = keep;
+    if (last_x >= 0 && (mouse_x != last_x || mouse_y != last_y)) {
+        int dx = mouse_x - last_x;
+        int dy = mouse_y - last_y;
+        if (dx * dx + dy * dy >= TRAIL_SPEED * TRAIL_SPEED) {
+            if (trail_count == TRAIL_POINTS) {
+                for (int i = 1; i < TRAIL_POINTS; i++)
+                    trail[i - 1] = trail[i];
+                trail_count--;
+            }
+            trail[trail_count++] = (struct trail_point){ last_x, last_y, now };
+        }
+    }
+    last_x = mouse_x;
+    last_y = mouse_y;
+}
+
+static void pointer_bounds(int *x0, int *y0, int *x1, int *y1)
+{
+    *x0 = mouse_x - 2;
+    *y0 = mouse_y - 2;
+    *x1 = *x0 + cursor_arrow.width;
+    *y1 = *y0 + cursor_arrow.height;
+    for (int i = trail_count - 1; i >= 0; i--) {
+        int gx = trail[i].x - 2;
+        int gy = trail[i].y - 2;
+        if (abs(gx - (mouse_x - 2)) > TRAIL_LIMIT / 2 || abs(gy - (mouse_y - 2)) > TRAIL_LIMIT / 2)
+            break;
+        *x0 = gx < *x0 ? gx : *x0;
+        *y0 = gy < *y0 ? gy : *y0;
+        *x1 = gx + cursor_arrow.width > *x1 ? gx + cursor_arrow.width : *x1;
+        *y1 = gy + cursor_arrow.height > *y1 ? gy + cursor_arrow.height : *y1;
+    }
+    *x0 = *x0 < 0 ? 0 : *x0;
+    *y0 = *y0 < 0 ? 0 : *y0;
+    *x1 = *x1 > screen.width ? screen.width : *x1;
+    *y1 = *y1 > screen.height ? screen.height : *y1;
+}
+
+static void restore_under(void)
+{
+    if (!saved_pixels || saved_w <= 0 || saved_h <= 0)
+        return;
+    for (int row = 0; row < saved_h; row++)
+        memcpy(&screen.pixels[(size_t)(saved_y + row) * screen.width + saved_x], &saved_pixels[(size_t)row * saved_w],
+               (size_t)saved_w * 4);
+}
+
 static void draw_cursor(void)
 {
-    under_x = mouse_x - 2;
-    under_y = mouse_y - 2;
-    copy_under(true);
-    ui_icon(&screen, under_x, under_y, &cursor_arrow, 0);
+    if (!saved_pixels)
+        saved_pixels = malloc((size_t)(TRAIL_LIMIT + 64) * (TRAIL_LIMIT + 64) * 4);
+    record_trail();
+    int x0, y0, x1, y1;
+    pointer_bounds(&x0, &y0, &x1, &y1);
+    saved_x = x0;
+    saved_y = y0;
+    saved_w = x1 - x0;
+    saved_h = y1 - y0;
+    if (saved_pixels && saved_w > 0 && saved_h > 0)
+        for (int row = 0; row < saved_h; row++)
+            memcpy(&saved_pixels[(size_t)row * saved_w], &screen.pixels[(size_t)(y0 + row) * screen.width + x0],
+                   (size_t)saved_w * 4);
+    uint64_t now = uptime_ms();
+    int previous_x = mouse_x;
+    int previous_y = mouse_y;
+    for (int i = trail_count - 1; i >= 0; i--) {
+        int gx = trail[i].x;
+        int gy = trail[i].y;
+        if (abs(gx - mouse_x) > TRAIL_LIMIT / 2 || abs(gy - mouse_y) > TRAIL_LIMIT / 2)
+            break;
+        int fade = (int)(TRAIL_MS - (now - trail[i].time)) * 110 / TRAIL_MS;
+        int distance = abs(gx - previous_x) + abs(gy - previous_y);
+        int steps = distance / 8;
+        steps = steps < 2 ? 2 : steps > 12 ? 12 : steps;
+        for (int k = 1; k <= steps; k++) {
+            int sx = previous_x + (gx - previous_x) * k / steps;
+            int sy = previous_y + (gy - previous_y) * k / steps;
+            int alpha = fade * (steps + 1 - k) / (steps + 1) / 2 + fade / 4;
+            if (alpha > 0)
+                ghost(sx - 2, sy - 2, alpha > 255 ? 255 : alpha);
+        }
+        previous_x = gx;
+        previous_y = gy;
+    }
+    ui_icon(&screen, mouse_x - 2, mouse_y - 2, &cursor_arrow, 0);
+}
+
+static bool trail_active(void)
+{
+    return trail_count > 0;
 }
 
 static void move_cursor(void)
 {
-    int old_x = under_x;
-    int old_y = under_y;
-    copy_under(false);
+    int old_x = saved_x, old_y = saved_y, old_w = saved_w, old_h = saved_h;
+    restore_under();
     draw_cursor();
-    fb_present(screen.pixels, old_x, old_y, cursor_arrow.width, cursor_arrow.height);
-    int x, y, w, h;
-    cursor_rect(&x, &y, &w, &h);
-    fb_present(screen.pixels, x, y, w, h);
+    int x0 = old_x < saved_x ? old_x : saved_x;
+    int y0 = old_y < saved_y ? old_y : saved_y;
+    int x1 = old_x + old_w > saved_x + saved_w ? old_x + old_w : saved_x + saved_w;
+    int y1 = old_y + old_h > saved_y + saved_h ? old_y + old_h : saved_y + saved_h;
+    if (x1 - x0 > TRAIL_LIMIT + 64 || y1 - y0 > TRAIL_LIMIT + 64) {
+        if (old_w > 0 && old_h > 0)
+            fb_present(screen.pixels, old_x, old_y, old_w, old_h);
+        fb_present(screen.pixels, saved_x, saved_y, saved_w, saved_h);
+        return;
+    }
+    if (x1 > x0 && y1 > y0)
+        fb_present(screen.pixels, x0, y0, x1 - x0, y1 - y0);
 }
 
 static void render(void)
@@ -1428,7 +1543,7 @@ int main(void)
             render();
             dirty = false;
             cursor_moved = false;
-        } else if (cursor_moved) {
+        } else if (cursor_moved || trail_active()) {
             move_cursor();
             cursor_moved = false;
         }
