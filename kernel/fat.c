@@ -327,6 +327,27 @@ static void make_short_name(const char *name, uint8_t out[12])
     }
     if (!used)
         out[used++] = '_';
+    size_t base_length = dot ? (size_t)(dot - name) : strlen(name);
+    size_t extension_length = dot ? strlen(dot + 1) : 0;
+    bool plain = base_length >= 1 && base_length <= 8 && extension_length <= 3;
+    for (const char *c = name; *c && plain; c++)
+        if (c != dot && !((*c >= 'A' && *c <= 'Z') || (*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') ||
+                          *c == '_' || *c == '-'))
+            plain = false;
+    if (plain) {
+        uint8_t exact[12];
+        memset(exact, ' ', 11);
+        exact[11] = 0;
+        for (size_t i = 0; i < base_length; i++)
+            exact[i] = (uint8_t)(name[i] >= 'a' && name[i] <= 'z' ? name[i] - 32 : name[i]);
+        for (size_t i = 0; i < extension_length; i++)
+            exact[8 + i] = (uint8_t)(dot[1 + i] >= 'a' && dot[1 + i] <= 'z' ? dot[1 + i] - 32 : dot[1 + i]);
+        walk_root(short_name_taken, exact);
+        if (!exact[11]) {
+            memcpy(out, exact, 12);
+            return;
+        }
+    }
     for (int i = 0; dot && dot[1 + i] && i < 3; i++) {
         char upper = dot[1 + i] >= 'a' && dot[1 + i] <= 'z' ? (char)(dot[1 + i] - 32) : dot[1 + i];
         out[8 + i] = (uint8_t)((upper >= 'A' && upper <= 'Z') || (upper >= '0' && upper <= '9') ? upper : '_');
@@ -756,4 +777,119 @@ bool fat_owns(const char *path)
 const char *fat_name(const char *path)
 {
     return path + sizeof(PREFIX) - 1;
+}
+
+struct block_device *fat_device(void)
+{
+    return mounted ? volume.dev : 0;
+}
+
+bool fat_format(struct block_device *dev, uint64_t start, uint64_t sectors)
+{
+    uint32_t sector_size = dev->sector_size;
+    uint64_t bytes = sectors * sector_size;
+    uint32_t cluster_bytes = bytes < (8ull << 30) ? 4096 : bytes < (16ull << 30) ? 8192 : bytes < (32ull << 30) ? 16384 : 32768;
+    if (cluster_bytes < sector_size)
+        cluster_bytes = sector_size;
+    uint32_t cluster_sectors = cluster_bytes / sector_size;
+    if (sectors > 0xffffffffull)
+        sectors = 0xffffffffull;
+    uint32_t total = (uint32_t)sectors;
+    uint32_t reserved = 32;
+    uint32_t entries_per_sector = sector_size / 4;
+    uint64_t numerator = (uint64_t)total - reserved;
+    uint64_t denominator = (uint64_t)cluster_sectors * entries_per_sector + 2;
+    uint32_t fat_sectors = (uint32_t)((numerator + denominator - 1) / denominator) + 1;
+    uint8_t *buffer = kmalloc(256 * 1024);
+    if (!buffer)
+        return false;
+    memset(buffer, 0, 256 * 1024);
+    uint32_t chunk = (256 * 1024) / sector_size;
+    uint64_t zero_end = reserved + 2ull * fat_sectors + cluster_sectors;
+    for (uint64_t sector = 0; sector < zero_end; sector += chunk) {
+        uint32_t count = zero_end - sector < chunk ? (uint32_t)(zero_end - sector) : chunk;
+        if (!dev->write(dev, start + sector, count, buffer)) {
+            kfree(buffer);
+            return false;
+        }
+    }
+    uint8_t *boot = buffer;
+    memset(boot, 0, sector_size);
+    boot[0] = 0xeb;
+    boot[1] = 0x58;
+    boot[2] = 0x90;
+    memcpy(boot + 3, "FLINT   ", 8);
+    put16(boot + 11, (uint16_t)sector_size);
+    boot[13] = (uint8_t)cluster_sectors;
+    put16(boot + 14, (uint16_t)reserved);
+    boot[16] = 2;
+    boot[21] = 0xf8;
+    put16(boot + 24, 63);
+    put16(boot + 26, 255);
+    put32(boot + 28, (uint32_t)start);
+    put32(boot + 32, total);
+    put32(boot + 36, fat_sectors);
+    put32(boot + 44, 2);
+    put16(boot + 48, 1);
+    put16(boot + 50, 6);
+    boot[64] = 0x80;
+    boot[66] = 0x29;
+    uint32_t serial = (uint32_t)timer_ticks() * 2654435761u;
+    put32(boot + 67, serial);
+    memcpy(boot + 71, "FLINT      ", 11);
+    memcpy(boot + 82, "FAT32   ", 8);
+    boot[510] = 0x55;
+    boot[511] = 0xaa;
+    uint8_t *info = buffer + sector_size;
+    memset(info, 0, sector_size);
+    put32(info, 0x41615252);
+    put32(info + 484, 0x61417272);
+    put32(info + 488, 0xffffffff);
+    put32(info + 492, 3);
+    put32(info + 508, 0xaa550000);
+    bool ok = dev->write(dev, start, 2, buffer) && dev->write(dev, start + 6, 2, buffer);
+    uint8_t *fat = buffer + 2 * sector_size;
+    memset(fat, 0, sector_size);
+    put32(fat, 0x0ffffff8);
+    put32(fat + 4, 0x0fffffff);
+    put32(fat + 8, 0x0fffffff);
+    ok = ok && dev->write(dev, start + reserved, 1, fat) && dev->write(dev, start + reserved + fat_sectors, 1, fat);
+    kfree(buffer);
+    kprintf("disk: formatted %s as FAT32, %u KiB clusters\n", dev->name, cluster_bytes / 1024);
+    return ok;
+}
+
+bool fat_use(struct block_device *dev, uint64_t start)
+{
+    mounted = false;
+    return fat_mount(dev, start);
+}
+
+static uint32_t folder_in(uint32_t parent, const char *name)
+{
+    struct entry entry;
+    if (find_in(parent, name, &entry))
+        return (entry.attributes & ATTR_DIRECTORY) ? entry.cluster : 0;
+    return make_folder(parent, name);
+}
+
+bool fat_write_in(const char *first, const char *second, const char *name, const uint8_t *data, size_t size)
+{
+    if (!mounted)
+        return false;
+    uint32_t root = volume.root_cluster;
+    uint32_t directory = root;
+    if (first)
+        directory = folder_in(directory, first);
+    if (directory && second)
+        directory = folder_in(directory, second);
+    if (!directory)
+        return false;
+    uint32_t cluster = size ? write_chain(data, size) : 0;
+    if (size && !cluster)
+        return false;
+    volume.root_cluster = directory;
+    bool ok = create_entry(name, cluster, (uint32_t)size);
+    volume.root_cluster = root;
+    return ok;
 }

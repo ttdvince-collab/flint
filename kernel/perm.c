@@ -6,7 +6,8 @@
 
 static const char *const protected_prefixes[] = { "bin/", "system/", "wallpapers/", 0 };
 static const char *const root_files[] = { "disk/accounts.cfg", "disk/settings.cfg", "disk/permissions.cfg",
-                                          "accounts.cfg", "settings.cfg", 0 };
+                                          "disk/wifi-networks.cfg", "accounts.cfg", "settings.cfg",
+                                          "wifi-networks.cfg", 0 };
 
 static bool root_file(const char *name)
 {

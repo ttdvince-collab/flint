@@ -40,7 +40,7 @@ BEARSSL_CFLAGS := -target x86_64-unknown-none-elf -std=gnu17 -O2 -w -ffreestandi
 COMMON_SOURCES := $(wildcard common/*.c)
 KERNEL_SOURCES := $(wildcard kernel/*.c)
 USER_LIB_SOURCES := user/lib.c user/libc.c user/math.c user/libm.c user/terminal.c user/shell.c user/ui.c
-WEB_SOURCES := user/network.c user/jsengine.c user/dom.c user/script.c user/url.c user/http.c user/html.c user/css.c user/image.c user/accounts.c user/session.c \
+WEB_SOURCES := user/network.c user/install.c user/jsengine.c user/dom.c user/script.c user/url.c user/http.c user/html.c user/css.c user/image.c user/accounts.c user/session.c \
 	user/settings.c user/wallpaper.c user/clock.c user/update.c user/store.c
 PROGRAMS := desktop fetch hello crash panic web browser edit view music js
 WEB_PROGRAMS := web browser desktop view js
@@ -209,6 +209,7 @@ firmware/%:
 	curl -fsSL -o $@ $(FIRMWARE_URL)/intel/iwlwifi/$*
 
 $(BUILD)/initrd.tar: $(PROGRAM_BINARIES) $(ROOTFS_FILES) assets/wallpaper-stars.jpg $(BUILD)/flint.elf limine.conf LICENSE \
+		limine/BOOTX64.EFI tools/laptop/limine.conf \
 		$(WIFI_FIRMWARE_FILES)
 	cp $(ROOTFS_FILES) $(BUILD)/rootfs/
 	mkdir -p $(BUILD)/rootfs/wallpapers $(BUILD)/rootfs/system $(BUILD)/rootfs/system/firmware
@@ -216,6 +217,9 @@ $(BUILD)/initrd.tar: $(PROGRAM_BINARIES) $(ROOTFS_FILES) assets/wallpaper-stars.
 	cp assets/wallpaper-stars.jpg $(BUILD)/rootfs/wallpapers/stars.jpg
 	cp $(BUILD)/flint.elf $(BUILD)/rootfs/system/kernel.elf
 	cp limine.conf $(BUILD)/rootfs/system/limine.conf
+	mkdir -p $(BUILD)/rootfs/system/boot
+	cp limine/BOOTX64.EFI $(BUILD)/rootfs/system/boot/BOOTX64.EFI
+	cp tools/laptop/limine.conf $(BUILD)/rootfs/system/boot/limine.conf
 	cp LICENSE $(BUILD)/rootfs/system/license.txt
 	printf '%s\n' "$(VERSION)" > $(BUILD)/rootfs/system/version.txt
 	tar --format=ustar -cf $@ -C $(BUILD)/rootfs .

@@ -16,6 +16,16 @@ void block_register(struct block_device *dev)
     kprintf("disk: %s, %lu MB\n", dev->name, megabytes);
 }
 
+int block_count(void)
+{
+    return device_count;
+}
+
+struct block_device *block_get(int index)
+{
+    return index >= 0 && index < device_count ? devices[index] : 0;
+}
+
 static uint32_t read32(const uint8_t *p)
 {
     return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;

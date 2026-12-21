@@ -50,6 +50,7 @@ enum flint_syscall {
     SYS_CHOWN,
     SYS_STAT,
     SYS_WIFI,
+    SYS_INSTALL,
     SYS_COUNT
 };
 
@@ -129,6 +130,26 @@ struct flint_wifi_network {
     int8_t signal;
     uint8_t secure;
     uint8_t channel;
+};
+
+enum flint_install_op {
+    INSTALL_DISKS,
+    INSTALL_RUN,
+};
+
+#define INSTALL_DISKS_MAX 8
+
+struct flint_disk {
+    char name[16];
+    uint64_t bytes;
+    uint8_t booted;
+    uint8_t reserved[7];
+};
+
+struct flint_install {
+    int32_t disk;
+    char confirm[8];
+    char message[112];
 };
 
 struct flint_wifi_connect {

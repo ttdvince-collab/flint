@@ -67,12 +67,23 @@ static void disable_smap(void)
     __asm__ volatile("mov %0, %%cr4" : : "r"(cr4));
 }
 
+const void *boot_initrd;
+size_t boot_initrd_size;
+const void *boot_kernel;
+size_t boot_kernel_size;
+
 static void init_filesystem(void)
 {
     struct limine_module_response *response = module_request.response;
     if (!response || response->module_count < 1)
         panic("initrd module missing");
     struct limine_file *initrd = response->modules[0];
+    boot_initrd = initrd->address;
+    boot_initrd_size = initrd->size;
+    if (kernel_file_request.response && kernel_file_request.response->kernel_file) {
+        boot_kernel = kernel_file_request.response->kernel_file->address;
+        boot_kernel_size = kernel_file_request.response->kernel_file->size;
+    }
     fs_init(initrd->address, initrd->size);
     kprintf("fs: %d files loaded from initrd (%u KiB)\n", fs_count(), (unsigned)(initrd->size / 1024));
 }
@@ -124,6 +135,7 @@ void kmain(void)
         wifi_init();
         kprintf("boot: starting sound\n");
         hda_init();
+        wifi_autostart();
     }
     kprintf("boot: starting the desktop\n");
     proc_init();

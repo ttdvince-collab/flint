@@ -1,4 +1,5 @@
 #include "network.h"
+#include "install.h"
 #include "desktop.h"
 
 #define SIDEBAR 170
@@ -9,10 +10,11 @@
 #define THUMB_HEIGHT 99
 #define FIELD_WIDTH 220
 
-enum page { PAGE_GENERAL, PAGE_NETWORK, PAGE_STORE, PAGE_ACCOUNT, PAGE_USERS, PAGE_WALLPAPER, PAGE_COUNT };
+enum page { PAGE_GENERAL, PAGE_NETWORK, PAGE_STORE, PAGE_ACCOUNT, PAGE_USERS, PAGE_WALLPAPER, PAGE_INSTALL, PAGE_COUNT };
 enum field_id { FIELD_NAME, FIELD_CURRENT, FIELD_NEW, FIELD_ADD_NAME, FIELD_ADD_PASSWORD, FIELD_COUNT };
 
-static const char *const page_names[PAGE_COUNT] = { "General", "Network", "App Store", "Account", "Users", "Wallpaper" };
+static const char *const page_names[PAGE_COUNT] = { "General", "Network", "App Store", "Account", "Users", "Wallpaper",
+                                                     "Install" };
 
 static enum page page;
 static struct ui_field fields[FIELD_COUNT];
@@ -384,6 +386,8 @@ void settings_draw(int x, int y, int w, int h)
         draw_account(x, y);
     else if (page == PAGE_USERS)
         draw_users(x, y, w);
+    else if (page == PAGE_INSTALL)
+        install_panel_draw(&screen, x + content_x(), y + PAD, w - content_x() - PAD, false);
     else
         draw_wallpapers(x, y);
     if (message[0])
@@ -520,7 +524,13 @@ void settings_click(int x, int y)
         click_account(x, y);
     else if (page == PAGE_USERS)
         click_users(x, y, SETTINGS_WIDTH);
-    else
+    else if (page == PAGE_INSTALL) {
+        if (install_panel_click(x - content_x(), y - PAD, SETTINGS_WIDTH - content_x() - PAD) &&
+            install_panel_pending()) {
+            desktop_present_now();
+            install_panel_run();
+        }
+    } else
         click_wallpapers(x, y);
 }
 
@@ -528,6 +538,14 @@ bool settings_key(int key)
 {
     if (page == PAGE_NETWORK)
         return network_panel_key(key);
+    if (page == PAGE_INSTALL) {
+        bool used = install_panel_key(key);
+        if (install_panel_pending()) {
+            desktop_present_now();
+            install_panel_run();
+        }
+        return used;
+    }
     if (focus < 0)
         return false;
     if (key == '\n') {

@@ -144,6 +144,16 @@ int wifi_info(struct flint_wifi_info *info)
     return (int)syscall3(SYS_WIFI, WIFI_INFO, info, sizeof(*info));
 }
 
+int install_disks(struct flint_disk *list, int max)
+{
+    return (int)syscall3(SYS_INSTALL, INSTALL_DISKS, list, (size_t)max * sizeof(*list));
+}
+
+int install_run(struct flint_install *request)
+{
+    return (int)syscall3(SYS_INSTALL, INSTALL_RUN, request, sizeof(*request));
+}
+
 int wifi_start(void)
 {
     return (int)syscall3(SYS_WIFI, WIFI_START, 0, 0);

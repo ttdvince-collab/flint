@@ -53,6 +53,8 @@ void return_from_system(uint32_t saved);
 int wifi_info(struct flint_wifi_info *info);
 int wifi_scan(void);
 int wifi_start(void);
+int install_disks(struct flint_disk *list, int max);
+int install_run(struct flint_install *request);
 int wifi_networks(struct flint_wifi_network *list, int max);
 int wifi_connect(const struct flint_wifi_connect *request);
 long audio_pending(void);
