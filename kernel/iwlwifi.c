@@ -20,6 +20,28 @@
 #define HBUS_TARG_PRPH_WDAT 0x44c
 #define HBUS_TARG_PRPH_RDAT 0x450
 #define RFH_Q0_FRBDCB_WIDX_TRG 0x1c80
+#define FH_TFDIB_CTRL0(c) (0x1900 + 8 * (c))
+#define FH_TFDIB_CTRL1(c) (0x1904 + 8 * (c))
+#define FH_SRVC_SRAM_ADDR(c) (0x19c8 + ((c) - 9) * 4)
+#define FH_TCSR_CONFIG(c) (0x1d00 + 0x20 * (c))
+#define FH_TCSR_BUF_STS(c) (0x1d08 + 0x20 * (c))
+#define FH_RSCSR_STTS_WPTR 0x1bc0
+#define FH_RSCSR_RBDCB_BASE 0x1bc4
+#define FH_RSCSR_RBDCB_WPTR 0x1bc8
+#define FH_RSCSR_RDPTR 0x1bcc
+#define FH_RCSR_CONFIG 0x1c00
+#define FH_RCSR_RBDCB_WPTR 0x1c08
+#define FH_RCSR_FLUSH_RB_REQ 0x1c10
+#define FH_UCODE_LOAD_STATUS 0x1af0
+#define FH_SERVICE_CHANNEL 9
+#define FH_CHUNK_MAX 0x20000
+#define RELEASE_CPU_RESET 0x300c
+#define WFPM_GP2 0xa030b4
+#define LMPM_CHICK 0xa01ff8
+#define FW_EXTENDED_START 0x40000
+#define FW_EXTENDED_END 0x57fff
+#define INT_FH_TX (1u << 27)
+#define TLV_SEC_INIT 20
 
 #define IF_CONFIG_HAP_WAKE_L1A 0x00080000
 #define IF_CONFIG_NIC_READY 0x00400000
@@ -55,6 +77,7 @@
 
 enum family {
     FAMILY_OLD,
+    FAMILY_8000,
     FAMILY_GEN2,
     FAMILY_GEN3
 };
@@ -89,8 +112,8 @@ static const struct chip chips[] = {
     { 0x31dc, FAMILY_OLD, "Intel Wireless-AC 9560", 0 },
     { 0x271b, FAMILY_OLD, "Intel Wireless-AC 9560", 0 },
     { 0x271c, FAMILY_OLD, "Intel Wireless-AC 9560", 0 },
-    { 0x24fd, FAMILY_OLD, "Intel Wireless-AC 8265", 0 },
-    { 0x24f3, FAMILY_OLD, "Intel Wireless-AC 8260", 0 },
+    { 0x24fd, FAMILY_8000, "Intel Wireless-AC 8265", "system/firmware/iwlwifi-8265-36.ucode" },
+    { 0x24f3, FAMILY_8000, "Intel Wireless-AC 8260", "system/firmware/iwlwifi-8000C-36.ucode" },
     { 0x095a, FAMILY_OLD, "Intel Wireless-AC 7265", 0 },
     { 0x095b, FAMILY_OLD, "Intel Wireless-AC 7265", 0 },
     { 0x272b, FAMILY_OLD, "Intel Wi-Fi 7 BE200", 0 },
@@ -261,6 +284,41 @@ static bool write_prph(uint32_t address, uint32_t value)
     return true;
 }
 
+static bool read_prph(uint32_t address, uint32_t *value)
+{
+    if (!grab_access()) {
+        release_access();
+        return false;
+    }
+    write32(HBUS_TARG_PRPH_RADDR, (address & 0x000fffff) | (3u << 24));
+    *value = read32(HBUS_TARG_PRPH_RDAT);
+    release_access();
+    return true;
+}
+
+static bool write_prph_old(uint32_t address, uint32_t value)
+{
+    if (!grab_access()) {
+        release_access();
+        return false;
+    }
+    write32(HBUS_TARG_PRPH_WADDR, (address & 0x000fffff) | (3u << 24));
+    write32(HBUS_TARG_PRPH_WDAT, value);
+    release_access();
+    return true;
+}
+
+static bool write_direct(uint32_t offset, uint32_t value)
+{
+    if (!grab_access()) {
+        release_access();
+        return false;
+    }
+    write32(offset, value);
+    release_access();
+    return true;
+}
+
 static bool dma_alloc(struct dma *out, size_t bytes)
 {
     size_t pages = (bytes + PAGE_SIZE - 1) / PAGE_SIZE;
@@ -277,7 +335,8 @@ static uint32_t le32(const uint8_t *p)
     return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
 }
 
-static bool parse_firmware(const uint8_t *data, size_t size, char *version, size_t version_size)
+static bool parse_firmware(const uint8_t *data, size_t size, char *version, size_t version_size, uint32_t wanted,
+                           bool need_iml)
 {
     if (size < 88 || le32(data) != 0 || le32(data + 4) != TLV_MAGIC)
         return false;
@@ -295,7 +354,7 @@ static bool parse_firmware(const uint8_t *data, size_t size, char *version, size
         const uint8_t *value = data + offset + 8;
         if (offset + 8 + length > size)
             return false;
-        if (type == TLV_SEC_RT && length >= 4 && section_count < MAX_SECTIONS) {
+        if (type == wanted && length >= 4 && section_count < MAX_SECTIONS) {
             sections[section_count].offset = le32(value);
             sections[section_count].data = value + 4;
             sections[section_count].length = length - 4;
@@ -306,7 +365,7 @@ static bool parse_firmware(const uint8_t *data, size_t size, char *version, size
         }
         offset += 8 + ((length + 3) & ~3u);
     }
-    return section_count > 0 && iml;
+    return section_count > 0 && (iml || !need_iml);
 }
 
 static int count_sections(int start)
@@ -461,7 +520,7 @@ static void boot_gen3(const struct pci_device *dev)
         return;
     }
     char version[64];
-    if (!parse_firmware(file->data, file->size, version, sizeof(version))) {
+    if (!parse_firmware(file->data, file->size, version, sizeof(version), TLV_SEC_RT, true)) {
         wifi_set_state(WIFI_FAILED, "%s found, but its firmware file could not be read", chip->name);
         return;
     }
@@ -531,6 +590,208 @@ static void boot_gen3(const struct pci_device *dev)
                    chip->name, running);
 }
 
+static struct dma chunk_buffer;
+static struct dma legacy_rbd;
+
+static bool load_chunk(uint32_t destination, uint32_t length)
+{
+    write32(CSR_INT, INT_FH_TX);
+    write32(CSR_FH_INT_STATUS, 0x3);
+    if (!grab_access()) {
+        release_access();
+        return false;
+    }
+    write32(FH_TCSR_CONFIG(FH_SERVICE_CHANNEL), 0);
+    write32(FH_SRVC_SRAM_ADDR(FH_SERVICE_CHANNEL), destination);
+    write32(FH_TFDIB_CTRL0(FH_SERVICE_CHANNEL), (uint32_t)chunk_buffer.phys);
+    write32(FH_TFDIB_CTRL1(FH_SERVICE_CHANNEL), (uint32_t)((chunk_buffer.phys >> 32) & 0xf) << 28 | length);
+    write32(FH_TCSR_BUF_STS(FH_SERVICE_CHANNEL), (1u << 20) | (1u << 12) | 0x3);
+    write32(FH_TCSR_CONFIG(FH_SERVICE_CHANNEL), 0x80000000u | 0x00100000u);
+    release_access();
+    for (int waited = 0; waited < 5000000; waited += 50) {
+        if (read32(CSR_INT) & INT_FH_TX) {
+            write32(CSR_INT, INT_FH_TX);
+            write32(CSR_FH_INT_STATUS, 0x3);
+            return true;
+        }
+        delay_us(50);
+    }
+    return false;
+}
+
+static bool load_section(const struct section *section)
+{
+    for (uint32_t offset = 0; offset < section->length; offset += FH_CHUNK_MAX) {
+        uint32_t length = section->length - offset < FH_CHUNK_MAX ? section->length - offset : FH_CHUNK_MAX;
+        uint32_t destination = section->offset + offset;
+        bool extended = destination >= FW_EXTENDED_START && destination <= FW_EXTENDED_END;
+        uint32_t chick = 0;
+        if (extended && read_prph(LMPM_CHICK, &chick))
+            write_prph_old(LMPM_CHICK, chick | 1);
+        memcpy(chunk_buffer.virt, section->data + offset, length);
+        bool ok = load_chunk(destination, length);
+        if (extended && read_prph(LMPM_CHICK, &chick))
+            write_prph_old(LMPM_CHICK, chick & ~1u);
+        if (!ok)
+            return false;
+    }
+    return true;
+}
+
+static bool load_cpu(int cpu, int *index)
+{
+    int shift = cpu == 1 ? 0 : 16;
+    uint32_t number = 1;
+    int i = cpu == 1 ? 0 : *index + 1;
+    for (; i < section_count; i++) {
+        if (sections[i].offset == SECTION_CPU_SEPARATOR || sections[i].offset == SECTION_PAGING_SEPARATOR)
+            break;
+        if (!load_section(&sections[i]))
+            return false;
+        if (!grab_access()) {
+            release_access();
+            return false;
+        }
+        uint32_t status = read32(FH_UCODE_LOAD_STATUS);
+        write32(FH_UCODE_LOAD_STATUS, status | number << shift);
+        release_access();
+        number = number << 1 | 1;
+    }
+    *index = i;
+    return write_direct(FH_UCODE_LOAD_STATUS, cpu == 1 ? 0xffff : 0xffffffff);
+}
+
+static bool start_legacy_rx(void)
+{
+    if (!dma_alloc(&legacy_rbd, RX_BUFFERS * 4) || !dma_alloc(&rx_status, PAGE_SIZE))
+        return false;
+    uint32_t *ring = legacy_rbd.virt;
+    for (int i = 0; i < RX_BUFFERS; i++) {
+        if (!dma_alloc(&rx_buffers[i], PAGE_SIZE))
+            return false;
+        ring[i] = (uint32_t)(rx_buffers[i].phys >> 8);
+    }
+    if (!grab_access()) {
+        release_access();
+        return false;
+    }
+    write32(FH_RCSR_CONFIG, 0);
+    write32(FH_RCSR_RBDCB_WPTR, 0);
+    write32(FH_RCSR_FLUSH_RB_REQ, 0);
+    write32(FH_RSCSR_RDPTR, 0);
+    write32(FH_RSCSR_RBDCB_WPTR, 0);
+    write32(FH_RSCSR_RBDCB_BASE, (uint32_t)(legacy_rbd.phys >> 8));
+    write32(FH_RSCSR_STTS_WPTR, (uint32_t)(rx_status.phys >> 4));
+    write32(FH_RCSR_CONFIG, 0x80000000u | 0x4u | 0x1000u | (0x11u << 4) | (8u << 20));
+    release_access();
+    *(volatile uint8_t *)(regs + 0x004) = 0x40;
+    write32(FH_RSCSR_RBDCB_WPTR, (RX_BUFFERS - 1) & ~7u);
+    return true;
+}
+
+static bool wait_for_legacy_alive(char *version, size_t size)
+{
+    volatile uint16_t *closed = rx_status.virt;
+    for (int waited = 0; waited < 2000000; waited += 100) {
+        int count = closed[0] & 0xfff;
+        while ((rx_read & 0xfff) != count) {
+            const uint8_t *packet = rx_buffers[rx_read & (RX_BUFFERS - 1)].virt;
+            rx_read = (rx_read + 1) & 0xfff;
+            uint8_t command = packet[4];
+            kprintf("wifi: firmware sent packet %x\n", command);
+            if (command == 1) {
+                uint16_t status = (uint16_t)(packet[8] | packet[9] << 8);
+                format(version, size, "%u.%u", le32(packet + 12), le32(packet + 16));
+                return status == 0xcafe;
+            }
+        }
+        delay_us(100);
+    }
+    return false;
+}
+
+static void boot_8000(const struct pci_device *dev)
+{
+    struct file_node *file = fs_find(chip->firmware);
+    if (!file) {
+        wifi_set_state(WIFI_FAILED, "%s found, but its firmware file is missing", chip->name);
+        return;
+    }
+    char version[64];
+    if (!parse_firmware(file->data, file->size, version, sizeof(version), TLV_SEC_INIT, false)) {
+        section_count = 0;
+        if (!parse_firmware(file->data, file->size, version, sizeof(version), TLV_SEC_RT, false)) {
+            wifi_set_state(WIFI_FAILED, "%s found, but its firmware file could not be read", chip->name);
+            return;
+        }
+    }
+    kprintf("wifi: firmware %s, %d sections\n", version, section_count);
+    pci_write(dev, 0x04, pci_read(dev, 0x04) | 0x6);
+    regs = pci_map_bar(dev, 0, 0x2000);
+    if (!regs) {
+        wifi_set_state(WIFI_FAILED, "%s found, but its registers could not be mapped", chip->name);
+        return;
+    }
+    hw_rev = read32(CSR_HW_REV);
+    kprintf("wifi: hardware revision %x\n", hw_rev);
+    if (!prepare_card()) {
+        wifi_set_state(WIFI_FAILED, "%s did not become ready (step 1 of 5)", chip->name);
+        return;
+    }
+    set_bits(0x020, 0x80);
+    delay_us(6000);
+    if (!prepare_card()) {
+        wifi_set_state(WIFI_FAILED, "%s did not come back after a reset (step 1 of 5)", chip->name);
+        return;
+    }
+    write32(CSR_INT_MASK, 0);
+    write32(CSR_INT, 0xffffffff);
+    write32(CSR_FH_INT_STATUS, 0xffffffff);
+    if (!(read32(CSR_GP_CNTRL) & GP_HW_RF_KILL_SW)) {
+        wifi_set_state(WIFI_FAILED, "%s is switched off by the airplane mode switch", chip->name);
+        return;
+    }
+    write32(CSR_UCODE_DRV_GP1_CLR, 0x2);
+    write32(CSR_UCODE_DRV_GP1_CLR, 0x4);
+    if (!power_up()) {
+        wifi_set_state(WIFI_FAILED, "%s did not power up (step 2 of 5)", chip->name);
+        return;
+    }
+    set_bits(CSR_MAC_SHADOW_REG_CTRL, 0x800fffff);
+    if (!dma_alloc(&chunk_buffer, FH_CHUNK_MAX) || !start_legacy_rx()) {
+        wifi_set_state(WIFI_FAILED, "%s: not enough memory for the firmware (step 3 of 5)", chip->name);
+        return;
+    }
+    write32(CSR_UCODE_DRV_GP1_CLR, 0x2);
+    write_prph_old(WFPM_GP2, 0x01010101);
+    if (!write_prph_old(RELEASE_CPU_RESET, 1u << 24)) {
+        wifi_set_state(WIFI_FAILED, "%s did not accept the firmware start (step 4 of 5)", chip->name);
+        return;
+    }
+    int index = 0;
+    if (!load_cpu(1, &index) || !load_cpu(2, &index)) {
+        wifi_set_state(WIFI_FAILED, "%s did not take the firmware (step 4 of 5, section %d)", chip->name, index);
+        return;
+    }
+    uint32_t cause = 0;
+    for (int waited = 0; waited < 2000000 && !(cause & (INT_ALIVE | INT_SW_ERR | INT_HW_ERR)); waited += 100) {
+        cause = read32(CSR_INT);
+        delay_us(100);
+    }
+    write32(CSR_INT, cause);
+    if (!(cause & INT_ALIVE)) {
+        wifi_set_state(WIFI_FAILED, "%s firmware did not start (step 4 of 5, cause %x)", chip->name, cause);
+        return;
+    }
+    char running[32];
+    if (!wait_for_legacy_alive(running, sizeof(running))) {
+        wifi_set_state(WIFI_FAILED, "%s firmware started but did not report in (step 5 of 5)", chip->name);
+        return;
+    }
+    wifi_set_state(WIFI_STARTING, "%s firmware %s is running. Scanning for networks comes in the next update.",
+                   chip->name, running);
+}
+
 bool iwl_probe(void)
 {
     uint32_t ids[sizeof(chips) / sizeof(chips[0])];
@@ -544,13 +805,15 @@ bool iwl_probe(void)
             chip = &chips[i];
     wifi_set_chip(chip->name);
     device_add("pci wifi: %s", chip->name);
-    if (chip->family != FAMILY_GEN3) {
-        wifi_set_state(WIFI_UNSUPPORTED, "%s found. This chip is not supported yet, only AX210 and AX211 are.",
-                       chip->name);
+    if (chip->family != FAMILY_GEN3 && chip->family != FAMILY_8000) {
+        wifi_set_state(WIFI_UNSUPPORTED, "%s found. This chip is not supported yet.", chip->name);
         return true;
     }
     wifi_set_state(WIFI_STARTING, "Starting %s", chip->name);
-    boot_gen3(dev);
+    if (chip->family == FAMILY_GEN3)
+        boot_gen3(dev);
+    else
+        boot_8000(dev);
     return true;
 }
 
