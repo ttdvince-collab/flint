@@ -308,8 +308,12 @@ static void hid_queue(struct hid *hid)
     ring_doorbell(hid->hc, hid->slot, (uint32_t)hid->dci);
 }
 
+static bool net_transfer_event(struct xhci *hc, const struct trb *event);
+
 static void transfer_event(struct xhci *hc, const struct trb *event)
 {
+    if (net_transfer_event(hc, event))
+        return;
     int slot = (int)(event->control >> 24);
     int dci = (int)((event->control >> 16) & 0x1f);
     for (int i = 0; i < hid_count; i++) {
@@ -749,6 +753,402 @@ static void setup_storage(struct device *dev, const struct storage_info *info, i
     block_register(&storage->block);
 }
 
+#define NET_RX_PAGES 8
+#define NET_RX_BYTES (NET_RX_PAGES * PAGE_SIZE)
+#define NET_TX_SLOTS 16
+#define NET_QUEUE 48
+#define NET_FRAME 1536
+#define NET_ECM 1
+#define NET_NCM 2
+#define NET_RNDIS 3
+
+struct net_info {
+    int protocol;
+    int control_interface;
+    int data_interface;
+    int data_alt;
+    int mac_string;
+    int in_endpoint;
+    int out_endpoint;
+    int in_packet;
+    int out_packet;
+};
+
+struct usb_frame {
+    uint16_t length;
+    uint8_t data[NET_FRAME];
+};
+
+static struct usb_net {
+    bool active;
+    int protocol;
+    struct device dev;
+    struct ring in_ring;
+    struct ring out_ring;
+    int in_dci;
+    int out_dci;
+    int out_packet;
+    uint8_t *rx;
+    uint64_t rx_phys;
+    uint8_t *tx[NET_TX_SLOTS];
+    uint64_t tx_phys[NET_TX_SLOTS];
+    int tx_next;
+    uint8_t mac[6];
+    uint16_t sequence;
+    uint32_t request_id;
+    int control_interface;
+    struct usb_frame *queue;
+    int head;
+    int tail;
+} usbnet;
+
+static const char *const net_names[] = { "", "usb tethering (cdc ecm)", "usb tethering (cdc ncm)",
+                                         "usb tethering (rndis)" };
+
+static uint16_t get16le(const uint8_t *p)
+{
+    return (uint16_t)(p[0] | p[1] << 8);
+}
+
+static uint32_t get32le(const uint8_t *p)
+{
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+static bool parse_net(const uint8_t *config, int total, struct net_info *out)
+{
+    memset(out, 0, sizeof(*out));
+    int interface_class = 0, interface_sub = 0, interface_proto = 0, interface_number = -1, alt = 0;
+    int in_ep = 0, out_ep = 0, in_packet = 0, out_packet = 0;
+    for (int offset = 0; offset + 2 <= total && config[offset] >= 2; offset += config[offset]) {
+        const uint8_t *desc = config + offset;
+        if (desc[1] == 4) {
+            if (out->protocol && interface_class == 0x0a && in_ep && out_ep && !out->in_endpoint) {
+                out->data_interface = interface_number;
+                out->data_alt = alt;
+                out->in_endpoint = in_ep;
+                out->out_endpoint = out_ep;
+                out->in_packet = in_packet;
+                out->out_packet = out_packet;
+            }
+            interface_number = desc[2];
+            alt = desc[3];
+            interface_class = desc[5];
+            interface_sub = desc[6];
+            interface_proto = desc[7];
+            in_ep = out_ep = 0;
+            int protocol = 0;
+            if (interface_class == 2 && interface_sub == 6)
+                protocol = NET_ECM;
+            else if (interface_class == 2 && interface_sub == 0x0d)
+                protocol = NET_NCM;
+            else if ((interface_class == 2 && interface_sub == 2 && interface_proto == 0xff) ||
+                     (interface_class == 0xe0 && interface_sub == 1 && interface_proto == 3) ||
+                     (interface_class == 0xef && interface_sub == 4 && interface_proto == 1))
+                protocol = NET_RNDIS;
+            if (protocol && !out->protocol) {
+                out->protocol = protocol;
+                out->control_interface = interface_number;
+            }
+        } else if (desc[1] == 0x24 && desc[0] >= 4 && desc[2] == 0x0f && out->protocol && !out->mac_string) {
+            out->mac_string = desc[3];
+        } else if (desc[1] == 5 && (desc[3] & 3) == 2 && interface_class == 0x0a) {
+            int packet = (desc[4] | desc[5] << 8) & 0x7ff;
+            if (desc[2] & 0x80) {
+                in_ep = desc[2] & 0x0f;
+                in_packet = packet;
+            } else {
+                out_ep = desc[2] & 0x0f;
+                out_packet = packet;
+            }
+        }
+    }
+    if (out->protocol && interface_class == 0x0a && in_ep && out_ep && !out->in_endpoint) {
+        out->data_interface = interface_number;
+        out->data_alt = alt;
+        out->in_endpoint = in_ep;
+        out->out_endpoint = out_ep;
+        out->in_packet = in_packet;
+        out->out_packet = out_packet;
+    }
+    return out->protocol && out->in_endpoint && out->out_endpoint;
+}
+
+static void net_queue_frame(const uint8_t *data, size_t length)
+{
+    if (!length || length > NET_FRAME || !usbnet.queue)
+        return;
+    int next = (usbnet.head + 1) % NET_QUEUE;
+    if (next == usbnet.tail)
+        return;
+    usbnet.queue[usbnet.head].length = (uint16_t)length;
+    memcpy(usbnet.queue[usbnet.head].data, data, length);
+    usbnet.head = next;
+}
+
+static void net_parse_rx(const uint8_t *data, size_t length)
+{
+    if (usbnet.protocol == NET_ECM) {
+        net_queue_frame(data, length);
+    } else if (usbnet.protocol == NET_NCM) {
+        if (length < 12 || get32le(data) != 0x484d434e)
+            return;
+        size_t ndp = get16le(data + 10);
+        for (int hops = 0; ndp && ndp + 8 <= length && hops < 8; hops++) {
+            uint32_t signature = get32le(data + ndp);
+            if (signature != 0x304d434e && signature != 0x314d434e)
+                return;
+            size_t ndp_length = get16le(data + ndp + 4);
+            size_t next = get16le(data + ndp + 6);
+            for (size_t entry = ndp + 8; entry + 4 <= ndp + ndp_length && entry + 4 <= length; entry += 4) {
+                size_t index = get16le(data + entry);
+                size_t size = get16le(data + entry + 2);
+                if (!index || !size)
+                    break;
+                if (index + size <= length)
+                    net_queue_frame(data + index, size);
+            }
+            ndp = next;
+        }
+    } else if (usbnet.protocol == NET_RNDIS) {
+        size_t offset = 0;
+        while (offset + 44 <= length) {
+            const uint8_t *message = data + offset;
+            uint32_t type = get32le(message);
+            uint32_t message_length = get32le(message + 4);
+            if (type != 1 || message_length < 44 || offset + message_length > length)
+                break;
+            uint32_t data_offset = get32le(message + 8) + 8;
+            uint32_t data_length = get32le(message + 12);
+            if (data_offset + data_length <= message_length)
+                net_queue_frame(message + data_offset, data_length);
+            offset += message_length;
+        }
+    }
+}
+
+static void net_post_rx(void)
+{
+    ring_push(&usbnet.in_ring, usbnet.rx_phys, NET_RX_BYTES, TRB_NORMAL << 10 | TRB_IOC | TRB_ISP);
+    ring_doorbell(usbnet.dev.hc, usbnet.dev.slot, (uint32_t)usbnet.in_dci);
+}
+
+static bool net_transfer_event(struct xhci *hc, const struct trb *event)
+{
+    if (!usbnet.active || usbnet.dev.hc != hc || (int)(event->control >> 24) != usbnet.dev.slot)
+        return false;
+    int dci = (int)((event->control >> 16) & 0x1f);
+    if (dci == usbnet.out_dci)
+        return true;
+    if (dci != usbnet.in_dci)
+        return false;
+    uint32_t code = completion_code(event);
+    if (code == CC_SUCCESS || code == CC_SHORT_PACKET) {
+        size_t received = NET_RX_BYTES - (event->status & 0xffffff);
+        net_parse_rx(usbnet.rx, received);
+    }
+    net_post_rx();
+    return true;
+}
+
+static void put16le(uint8_t *p, uint16_t value)
+{
+    p[0] = (uint8_t)value;
+    p[1] = (uint8_t)(value >> 8);
+}
+
+static void usb_net_send(const void *frame, size_t length)
+{
+    if (!usbnet.active || length > NET_FRAME)
+        return;
+    int slot = usbnet.tx_next;
+    usbnet.tx_next = (usbnet.tx_next + 1) % NET_TX_SLOTS;
+    uint8_t *out = usbnet.tx[slot];
+    size_t total;
+    if (usbnet.protocol == NET_ECM) {
+        memcpy(out, frame, length);
+        total = length;
+    } else if (usbnet.protocol == NET_NCM) {
+        memset(out, 0, 32);
+        put32le(out, 0x484d434e);
+        put16le(out + 4, 12);
+        put16le(out + 6, usbnet.sequence++);
+        put16le(out + 10, 12);
+        put32le(out + 12, 0x304d434e);
+        put16le(out + 16, 16);
+        put16le(out + 20, 32);
+        put16le(out + 22, (uint16_t)length);
+        memcpy(out + 32, frame, length);
+        total = 32 + length;
+        put16le(out + 8, (uint16_t)total);
+    } else {
+        memset(out, 0, 44);
+        put32le(out, 1);
+        put32le(out + 4, (uint32_t)(44 + length));
+        put32le(out + 8, 36);
+        put32le(out + 12, (uint32_t)length);
+        memcpy(out + 44, frame, length);
+        total = 44 + length;
+    }
+    if (usbnet.out_packet && total % (size_t)usbnet.out_packet == 0)
+        out[total++] = 0;
+    ring_push(&usbnet.out_ring, usbnet.tx_phys[slot], (uint32_t)total, TRB_NORMAL << 10 | TRB_IOC);
+    ring_doorbell(usbnet.dev.hc, usbnet.dev.slot, (uint32_t)usbnet.out_dci);
+}
+
+static size_t usb_net_receive(void *buffer, size_t size)
+{
+    if (!usbnet.active || usbnet.head == usbnet.tail)
+        return 0;
+    struct usb_frame *frame = &usbnet.queue[usbnet.tail];
+    size_t length = frame->length < size ? frame->length : size;
+    memcpy(buffer, frame->data, length);
+    usbnet.tail = (usbnet.tail + 1) % NET_QUEUE;
+    return length;
+}
+
+static int hex_digit(int c)
+{
+    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+}
+
+static bool read_mac_string(struct device *dev, int index, uint8_t mac[6])
+{
+    if (!index || !control_transfer(dev, 0x80, 6, (uint16_t)(0x0300 | index), 0x0409, 64))
+        return false;
+    int length = dev->data[0];
+    if (length < 2 + 24)
+        return false;
+    for (int i = 0; i < 6; i++) {
+        int high = hex_digit(dev->data[2 + i * 4]);
+        int low = hex_digit(dev->data[2 + i * 4 + 2]);
+        if (high < 0 || low < 0)
+            return false;
+        mac[i] = (uint8_t)(high << 4 | low);
+    }
+    return true;
+}
+
+static bool rndis_command(struct device *dev, int interface, const uint8_t *message, size_t length, uint32_t expect)
+{
+    memcpy(dev->data, message, length);
+    if (!control_transfer(dev, 0x21, 0, 0, (uint16_t)interface, (uint16_t)length))
+        return false;
+    for (int attempt = 0; attempt < 50; attempt++) {
+        memset(dev->data, 0, 64);
+        if (control_transfer(dev, 0xa1, 1, 0, (uint16_t)interface, 1024) && get32le(dev->data) == expect)
+            return get32le(dev->data + 12) == 0;
+        delay_ms(10);
+    }
+    return false;
+}
+
+static bool rndis_start(struct device *dev, int interface, uint8_t mac[6])
+{
+    uint8_t message[40];
+    memset(message, 0, sizeof(message));
+    put32le(message, 2);
+    put32le(message + 4, 24);
+    put32le(message + 8, ++usbnet.request_id);
+    put32le(message + 12, 1);
+    put32le(message + 20, 0x4000);
+    if (!rndis_command(dev, interface, message, 24, 0x80000002))
+        return false;
+    memset(message, 0, sizeof(message));
+    put32le(message, 4);
+    put32le(message + 4, 28);
+    put32le(message + 8, ++usbnet.request_id);
+    put32le(message + 12, 0x01010101);
+    if (rndis_command(dev, interface, message, 28, 0x80000004)) {
+        uint32_t info_length = get32le(dev->data + 16);
+        uint32_t info_offset = get32le(dev->data + 20) + 8;
+        if (info_length >= 6 && info_offset + 6 <= 1024)
+            memcpy(mac, dev->data + info_offset, 6);
+    }
+    memset(message, 0, sizeof(message));
+    put32le(message, 5);
+    put32le(message + 4, 32);
+    put32le(message + 8, ++usbnet.request_id);
+    put32le(message + 12, 0x0001010e);
+    put32le(message + 16, 4);
+    put32le(message + 20, 20);
+    put32le(message + 28, 0x0b);
+    return rndis_command(dev, interface, message, 32, 0x80000005);
+}
+
+static void setup_net(struct device *dev, const struct net_info *info, int config_value)
+{
+    if (usbnet.active)
+        return;
+    struct usb_net *net = &usbnet;
+    memset(net, 0, sizeof(*net));
+    net->dev = *dev;
+    struct device *copy = &net->dev;
+    net->protocol = info->protocol;
+    net->control_interface = info->control_interface;
+    net->in_dci = info->in_endpoint * 2 + 1;
+    net->out_dci = info->out_endpoint * 2;
+    net->out_packet = info->out_packet;
+    uint32_t *control = context(dev->hc, copy->input, 0);
+    control[0] = 0;
+    control[1] = 1u | 1u << net->in_dci | 1u << net->out_dci;
+    bulk_context(copy, net->out_dci, 2, info->out_packet, &net->out_ring);
+    bulk_context(copy, net->in_dci, 6, info->in_packet, &net->in_ring);
+    int last = net->in_dci > net->out_dci ? net->in_dci : net->out_dci;
+    uint32_t *slot = context(dev->hc, copy->input, 1);
+    slot[0] = (slot[0] & ~(0x1fu << 27)) | (uint32_t)last << 27;
+    net->rx_phys = pmm_alloc_contiguous(NET_RX_PAGES);
+    net->queue = kzalloc(sizeof(struct usb_frame) * NET_QUEUE);
+    for (int i = 0; i < NET_TX_SLOTS; i++) {
+        void *virt;
+        net->tx_phys[i] = alloc_page(&virt);
+        net->tx[i] = virt;
+    }
+    if (!net->rx_phys || !net->queue ||
+        run_command(dev->hc, copy->input_phys, TRB_CONFIGURE_ENDPOINT << 10 | (uint32_t)copy->slot << 24) < 0 ||
+        !control_transfer(copy, 0x00, 9, (uint16_t)config_value, 0, 0)) {
+        device_add("usb %s: tethering device did not start", dev->name);
+        return;
+    }
+    net->rx = phys_to_virt(net->rx_phys);
+    bool have_mac = read_mac_string(copy, info->mac_string, net->mac);
+    if (net->protocol == NET_RNDIS) {
+        if (!rndis_start(copy, info->control_interface, net->mac)) {
+            device_add("usb %s: rndis phone did not answer", dev->name);
+            return;
+        }
+        have_mac = net->mac[0] || net->mac[1] || net->mac[2] || net->mac[5];
+    } else {
+        if (net->protocol == NET_NCM && control_transfer(copy, 0xa1, 0x80, 0, (uint16_t)info->control_interface, 28)) {
+            uint32_t in_max = get32le(copy->data + 4);
+            if (in_max > NET_RX_BYTES) {
+                put32le(copy->data, NET_RX_BYTES);
+                control_transfer(copy, 0x21, 0x86, 0, (uint16_t)info->control_interface, 4);
+            }
+        }
+        control_transfer(copy, 0x01, 11, 0, (uint16_t)info->data_interface, 0);
+        if (!control_transfer(copy, 0x01, 11, (uint16_t)info->data_alt, (uint16_t)info->data_interface, 0)) {
+            device_add("usb %s: tethering data interface did not open", dev->name);
+            return;
+        }
+        control_transfer(copy, 0x21, 0x43, 0x0e, (uint16_t)info->control_interface, 0);
+    }
+    if (!have_mac) {
+        uint64_t seed = timer_ticks() ^ (uint64_t)dev->slot << 20;
+        net->mac[0] = 0x02;
+        for (int i = 1; i < 6; i++)
+            net->mac[i] = (uint8_t)(seed >> (i * 8)) ^ (uint8_t)(i * 37);
+    }
+    net->active = true;
+    net_post_rx();
+    device_add("usb %s: %s", dev->name, net_names[net->protocol]);
+    static struct nic nic;
+    nic.name = net_names[net->protocol];
+    nic.send = usb_net_send;
+    nic.receive = usb_net_receive;
+    net_attach(&nic, net->mac);
+}
+
 static bool hub_port_status(struct device *hub, int port, uint16_t *status, uint16_t *change)
 {
     if (!control_transfer(hub, 0xa3, 0, 0, (uint16_t)port, 4))
@@ -846,6 +1246,11 @@ static void setup_device(struct device *dev)
     struct storage_info storage;
     if (parse_storage(dev->data, total, &storage)) {
         setup_storage(dev, &storage, dev->data[5]);
+        return;
+    }
+    struct net_info net;
+    if (parse_net(dev->data, total, &net)) {
+        setup_net(dev, &net, dev->data[5]);
         return;
     }
     struct interface_info interfaces[4];
@@ -1043,6 +1448,10 @@ static void forget_port(struct xhci *hc, int port)
         removed = true;
     }
     slot_record_count = kept;
+    if (usbnet.active && usbnet.dev.hc == hc && usbnet.dev.port == port) {
+        usbnet.active = false;
+        net_detach();
+    }
     device_remove_prefix("usb %d:", port);
     device_remove_prefix("usb %d.", port);
     if (removed)

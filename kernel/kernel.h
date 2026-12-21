@@ -291,6 +291,8 @@ bool e1000_init(uint8_t mac[6], struct nic *nic);
 bool rtl8169_init(uint8_t mac[6], struct nic *nic);
 
 void net_init(void);
+void net_attach(struct nic *card, const uint8_t mac[6]);
+void net_detach(void);
 void net_tick(void);
 void net_info(struct flint_net_info *info);
 int net_resolve(const char *name, uint32_t *ip);

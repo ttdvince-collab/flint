@@ -354,10 +354,42 @@ static void ip_receive(const uint8_t *packet, size_t length)
         tcp_receive(get32(packet + 12), packet + header, total - header);
 }
 
+static void start_dhcp(void)
+{
+    dhcp_xid = 0x464c0000u ^ (uint32_t)timer_ticks() ^ (uint32_t)config.mac[5] << 8;
+    dhcp_state = DHCP_SELECTING;
+    dhcp_send(1);
+}
+
+void net_attach(struct nic *card, const uint8_t mac[6])
+{
+    if (config.present)
+        return;
+    nic = *card;
+    memcpy(config.mac, mac, 6);
+    config.present = 1;
+    config.configured = 0;
+    config.ip = 0;
+    str_copy(config.card, nic.name, sizeof(config.card));
+    kprintf("net: %s at %x:%x:%x:%x:%x:%x, asking dhcp\n", nic.name, config.mac[0], config.mac[1], config.mac[2],
+            config.mac[3], config.mac[4], config.mac[5]);
+    start_dhcp();
+}
+
+void net_detach(void)
+{
+    kprintf("net: %s went away\n", config.card);
+    config.present = 0;
+    config.configured = 0;
+    config.ip = 0;
+}
+
 void net_init(void)
 {
+    if (config.present)
+        return;
     if (!e1000_init(config.mac, &nic) && !rtl8169_init(config.mac, &nic)) {
-        kprintf("net: no supported network card found\n");
+        kprintf("net: no network card yet, plug in a phone with usb tethering to get online\n");
         return;
     }
     config.present = 1;
