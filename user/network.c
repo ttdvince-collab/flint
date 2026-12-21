@@ -131,7 +131,7 @@ static void connect_selected(void)
     str_copy(request.ssid, networks[selected].ssid, sizeof(request.ssid));
     str_copy(request.password, password.text, sizeof(request.password));
     if (wifi_connect(&request) < 0)
-        str_copy(note, "Connecting is not finished yet in this version of flint", sizeof(note));
+        str_copy(note, "Could not start connecting, see the status above", sizeof(note));
     else
         format(note, sizeof(note), "Connecting to %s...", request.ssid);
 }

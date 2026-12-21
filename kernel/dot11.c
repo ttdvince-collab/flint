@@ -123,7 +123,7 @@ size_t dot11_to_ethernet(uint8_t *out, size_t size, const uint8_t *frame, size_t
 
 int dot11_auth_status(const uint8_t *frame, size_t length)
 {
-    if (length < 30 || get16le(frame) != 0x00b0)
+    if (length < 30 || (get16le(frame) & 0x00fc) != 0x00b0)
         return -1;
     if (get16le(frame + 26) != 2)
         return -1;
@@ -134,7 +134,7 @@ int dot11_assoc_status(const uint8_t *frame, size_t length, uint16_t *aid)
 {
     if (length < 30)
         return -1;
-    uint16_t control = get16le(frame);
+    uint16_t control = get16le(frame) & 0x00fc;
     if (control != 0x0010 && control != 0x0030)
         return -1;
     *aid = get16le(frame + 28) & 0x3fff;

@@ -66,7 +66,7 @@ int64_t wifi_call(int op, void *argument, size_t size)
         memcpy(argument, &info, sizeof(info));
         return 0;
     case WIFI_SCAN:
-        if (info.state < WIFI_READY)
+        if (info.state < WIFI_READY || info.state == WIFI_CONNECTING || info.state == WIFI_SCANNING)
             return -1;
         info.network_count = 0;
         return iwl_scan();
@@ -93,8 +93,8 @@ int64_t wifi_call(int op, void *argument, size_t size)
         return 0;
     case WIFI_DISCONNECT:
         info.ssid[0] = 0;
-        if (info.state == WIFI_CONNECTED)
-            info.state = WIFI_READY;
+        if (info.state >= WIFI_CONNECTING)
+            iwl_disconnect();
         return 0;
     default:
         return -1;

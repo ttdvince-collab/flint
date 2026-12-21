@@ -361,10 +361,10 @@ static void start_dhcp(void)
     dhcp_send(1);
 }
 
-void net_attach(struct nic *card, const uint8_t mac[6])
+bool net_attach(struct nic *card, const uint8_t mac[6])
 {
-    if (config.present)
-        return;
+    if (config.present && config.configured)
+        return false;
     nic = *card;
     memcpy(config.mac, mac, 6);
     config.present = 1;
@@ -374,6 +374,7 @@ void net_attach(struct nic *card, const uint8_t mac[6])
     kprintf("net: %s at %x:%x:%x:%x:%x:%x, asking dhcp\n", nic.name, config.mac[0], config.mac[1], config.mac[2],
             config.mac[3], config.mac[4], config.mac[5]);
     start_dhcp();
+    return true;
 }
 
 void net_detach(void)
