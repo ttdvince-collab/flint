@@ -5,7 +5,9 @@
 #include "image.h"
 #include "script.h"
 
-#define TOOLBAR_HEIGHT 46
+#define TAB_HEIGHT 32
+#define TOOLBAR_HEIGHT (TAB_HEIGHT + 46)
+#define TABS_MAX 8
 #define CONTENT_MARGIN 16
 #define HISTORY_MAX 32
 #define MAX_IMAGES 80
@@ -106,6 +108,20 @@ static bool status_visible;
 static bool fields_from_dom;
 static uint64_t last_script_tick;
 
+struct tab {
+    char url[URL_MAX];
+    char title[64];
+    int scroll;
+    int back_count;
+    int forward_count;
+};
+
+static struct tab tabs[TABS_MAX];
+static char tab_back[TABS_MAX][HISTORY_MAX][URL_MAX];
+static char tab_forward[TABS_MAX][HISTORY_MAX][URL_MAX];
+static int tab_count = 1;
+static int active_tab;
+
 static int view_height(void)
 {
     return canvas.height - TOOLBAR_HEIGHT;
@@ -152,7 +168,7 @@ static void draw_tool(int tool)
     static const struct icon *const icons[TOOL_COUNT] = { &icon_back, &icon_forward, &icon_reload, &icon_home };
     const struct icon *icon = icons[tool];
     int x = tool_x(tool) + (30 - icon->width) / 2;
-    int y = 8 + (30 - icon->height) / 2;
+    int y = TAB_HEIGHT + 8 + (30 - icon->height) / 2;
     ui_icon(&canvas, x, y, icon, tool_enabled(tool) ? COLOR_ICON : COLOR_DISABLED);
 }
 
@@ -194,19 +210,59 @@ static void draw_progress(void)
     gfx_fill(&canvas, 0, TOOLBAR_HEIGHT - 2, done, 2, COLOR_FOCUS);
 }
 
+static int tab_width(void)
+{
+    int width = (canvas.width - 60) / tab_count;
+    return width > 220 ? 220 : width;
+}
+
+static void current_title(char *out, size_t size)
+{
+    if (page && page->title[0])
+        str_copy(out, page->title, size);
+    else
+        host_of(current_url, out, size);
+}
+
+static void draw_tabs(void)
+{
+    gfx_fill(&canvas, 0, 0, canvas.width, TAB_HEIGHT, 0xd4d4d8);
+    int width = tab_width();
+    for (int i = 0; i < tab_count; i++) {
+        int x = 8 + i * width;
+        bool active = i == active_tab;
+        if (active)
+            ui_round_rect(&canvas, x, 4, width - 4, TAB_HEIGHT, 8, COLOR_TOOLBAR);
+        else if (i + 1 != active_tab && i + 1 < tab_count)
+            gfx_fill(&canvas, x + width - 4, 10, 1, TAB_HEIGHT - 18, 0xa8a8ae);
+        char title[64];
+        if (active)
+            current_title(title, sizeof(title));
+        else
+            str_copy(title, tabs[i].title[0] ? tabs[i].title : "New Tab", sizeof(title));
+        title[ui_fit(&face_small, title, width - 40)] = 0;
+        ui_text(&canvas, x + 12, 11, title, &face_small, active ? COLOR_TEXT : 0x48484d);
+        ui_text(&canvas, x + width - 22, 9, "x", &face_ui, 0x6e6e73);
+    }
+    int plus = 8 + tab_count * width + 6;
+    if (tab_count < TABS_MAX)
+        ui_text(&canvas, plus, 6, "+", &face_ui_bold, 0x48484d);
+}
+
 static void draw_toolbar(void)
 {
-    gfx_fill(&canvas, 0, 0, canvas.width, TOOLBAR_HEIGHT, COLOR_TOOLBAR);
+    gfx_fill(&canvas, 0, TAB_HEIGHT, canvas.width, TOOLBAR_HEIGHT - TAB_HEIGHT, COLOR_TOOLBAR);
+    draw_tabs();
     gfx_fill(&canvas, 0, TOOLBAR_HEIGHT - 1, canvas.width, 1, 0xd2d2d6);
     for (int tool = 0; tool < TOOL_COUNT; tool++)
         draw_tool(tool);
     int left = address_left();
     int width = address_width();
     if (editing)
-        ui_round_rect(&canvas, left - 3, 5, width + 6, 36, 11, COLOR_RING);
-    ui_round_rect(&canvas, left, 8, width, 30, 8, editing ? 0xffffff : 0xf4f4f6);
-    ui_round_frame(&canvas, left, 8, width, 30, 8, editing ? COLOR_FOCUS : COLOR_BORDER);
-    struct surface field = ui_clip(&canvas, left + 2, 8, width - 4, 30);
+        ui_round_rect(&canvas, left - 3, TAB_HEIGHT + 5, width + 6, 36, 11, COLOR_RING);
+    ui_round_rect(&canvas, left, TAB_HEIGHT + 8, width, 30, 8, editing ? 0xffffff : 0xf4f4f6);
+    ui_round_frame(&canvas, left, TAB_HEIGHT + 8, width, 30, 8, editing ? COLOR_FOCUS : COLOR_BORDER);
+    struct surface field = ui_clip(&canvas, left + 2, TAB_HEIGHT + 8, width - 4, 30);
     draw_address_text(&field, width - 4);
     draw_progress();
 }
@@ -1132,7 +1188,7 @@ static bool script_link(const char *link)
 static void click_toolbar(int x, int y)
 {
     for (int tool = 0; tool < TOOL_COUNT; tool++) {
-        if (x < tool_x(tool) || x >= tool_x(tool) + 30 || y < 8 || y >= 38)
+        if (x < tool_x(tool) || x >= tool_x(tool) + 30 || y < TAB_HEIGHT + 8 || y >= TAB_HEIGHT + 38)
             continue;
         if (tool == TOOL_BACK)
             go_back();
@@ -1148,8 +1204,92 @@ static void click_toolbar(int x, int y)
         start_editing(strcmp(current_url, HOME_URL) ? current_url : "");
 }
 
+static void save_tab(int index)
+{
+    struct tab *t = &tabs[index];
+    str_copy(t->url, current_url, sizeof(t->url));
+    current_title(t->title, sizeof(t->title));
+    t->scroll = scroll_y;
+    t->back_count = back_count;
+    t->forward_count = forward_count;
+    memcpy(tab_back[index], back_stack, sizeof(back_stack));
+    memcpy(tab_forward[index], forward_stack, sizeof(forward_stack));
+}
+
+static void open_tab(int index)
+{
+    struct tab *t = &tabs[index];
+    active_tab = index;
+    back_count = t->back_count;
+    forward_count = t->forward_count;
+    memcpy(back_stack, tab_back[index], sizeof(back_stack));
+    memcpy(forward_stack, tab_forward[index], sizeof(forward_stack));
+    load(t->url[0] ? t->url : HOME_URL, 0);
+    scroll_y = 0;
+    scroll_by(t->scroll);
+    if (!strcmp(current_url, HOME_URL))
+        start_editing("");
+}
+
+static void new_tab(void)
+{
+    if (tab_count >= TABS_MAX)
+        return;
+    save_tab(active_tab);
+    memset(&tabs[tab_count], 0, sizeof(tabs[tab_count]));
+    str_copy(tabs[tab_count].url, HOME_URL, sizeof(tabs[tab_count].url));
+    tab_count++;
+    open_tab(tab_count - 1);
+}
+
+static void close_tab(int index)
+{
+    if (tab_count == 1) {
+        memset(&tabs[0], 0, sizeof(tabs[0]));
+        str_copy(tabs[0].url, HOME_URL, sizeof(tabs[0].url));
+        open_tab(0);
+        return;
+    }
+    save_tab(active_tab);
+    int keep = active_tab;
+    for (int i = index; i + 1 < tab_count; i++) {
+        tabs[i] = tabs[i + 1];
+        memcpy(tab_back[i], tab_back[i + 1], sizeof(tab_back[i]));
+        memcpy(tab_forward[i], tab_forward[i + 1], sizeof(tab_forward[i]));
+    }
+    tab_count--;
+    if (index == keep) {
+        open_tab(index < tab_count ? index : tab_count - 1);
+    } else {
+        active_tab = keep > index ? keep - 1 : keep;
+    }
+}
+
+static void click_tabs(int x)
+{
+    int width = tab_width();
+    int index = (x - 8) / width;
+    if (x >= 8 && index < tab_count) {
+        int left = 8 + index * width;
+        if (x >= left + width - 28) {
+            close_tab(index);
+        } else if (index != active_tab) {
+            save_tab(active_tab);
+            open_tab(index);
+        }
+        return;
+    }
+    int plus = 8 + tab_count * width;
+    if (x >= plus && x < plus + 30)
+        new_tab();
+}
+
 static void click(int x, int y)
 {
+    if (y < TAB_HEIGHT) {
+        click_tabs(x);
+        return;
+    }
     if (y < TOOLBAR_HEIGHT) {
         click_toolbar(x, y);
         return;
@@ -1345,6 +1485,7 @@ int main(int argc, char **argv)
     page_width = width - CONTENT_MARGIN * 2 - 12;
     page_left = CONTENT_MARGIN;
     http_set_idle(while_waiting, 0);
+    str_copy(tabs[0].url, HOME_URL, sizeof(tabs[0].url));
     load(HOME_URL, 0);
     if (argc > 1)
         navigate(argv[1]);

@@ -451,6 +451,13 @@ static int64_t sys_power(int action, uint64_t address)
         aml_status((struct flint_power_status *)address);
         return 0;
     }
+    if (action == POWER_SLEEP || action == POWER_WAKE) {
+        aml_backlight(action == POWER_WAKE);
+        kprintf("power: %s\n", action == POWER_SLEEP ? "going to sleep" : "waking up");
+        return 0;
+    }
+    if (action != POWER_OFF && action != POWER_REBOOT)
+        return -1;
     kprintf("flint: %s\n", action == POWER_OFF ? "powering off" : "rebooting");
     if (action == POWER_OFF)
         power_off();

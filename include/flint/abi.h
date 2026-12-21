@@ -181,7 +181,9 @@ enum flint_audio { AUDIO_WRITE, AUDIO_PENDING, AUDIO_STOP };
 enum flint_power {
     POWER_REBOOT,
     POWER_OFF,
-    POWER_STATUS
+    POWER_STATUS,
+    POWER_SLEEP,
+    POWER_WAKE
 };
 
 #define FLINT_NAME_MAX 64

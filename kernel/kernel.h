@@ -296,6 +296,7 @@ void aml_init(const uint8_t *dsdt, const uint8_t *const *ssdts, int ssdt_count, 
 void aml_poll(void);
 void acpi_late_init(void);
 void aml_status(struct flint_power_status *out);
+void aml_backlight(bool on);
 __attribute__((noreturn)) void power_off(void);
 __attribute__((noreturn)) void power_reboot(void);
 

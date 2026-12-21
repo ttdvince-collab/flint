@@ -94,6 +94,8 @@ static struct node *adapter_node;
 static bool aml_ready;
 static struct flint_power_status status;
 static bool polling;
+static int bad_opcode = -1;
+static char missing_name[5];
 static int poll_failures;
 
 static struct obj *eval(struct frame *f, const uint8_t **p, const uint8_t *end);
@@ -1070,6 +1072,11 @@ static struct obj *eval_name(struct frame *f, const uint8_t **p, const uint8_t *
     *p = parse_path(*p, &path);
     struct node *n = lookup(f->scope, &path);
     if (!n) {
+        bad_opcode = 0x10000;
+        missing_name[0] = path.count ? path.segs[path.count - 1][0] : '?';
+        missing_name[1] = path.count ? path.segs[path.count - 1][1] : '?';
+        missing_name[2] = path.count ? path.segs[path.count - 1][2] : '?';
+        missing_name[3] = path.count ? path.segs[path.count - 1][3] : '?';
         aml_error = true;
         return make_int(0);
     }
@@ -1876,12 +1883,14 @@ static struct obj *eval(struct frame *f, const uint8_t **pp, const uint8_t *end)
             break;
         }
         default:
+            bad_opcode = 0x5b00 | ext;
             aml_error = true;
             break;
         }
         break;
     }
     default:
+        bad_opcode = op;
         aml_error = true;
         break;
     }
@@ -2048,19 +2057,45 @@ static void ec_ports_from_crs(void)
     obj_drop(crs);
 }
 
+static void explain(const char *what, struct obj *value)
+{
+    if (polling)
+        return;
+    if (value) {
+        kprintf("acpi: %s gave %s\n", what,
+                value->type == T_PKG ? "a package" : value->type == T_INT ? "a number" : "something else");
+        return;
+    }
+    if (bad_opcode >= 0x10000)
+        kprintf("acpi: %s failed, it uses %s which is not defined\n", what, missing_name);
+    else
+        kprintf("acpi: %s failed at aml opcode %x\n", what, (unsigned)bad_opcode);
+    bad_opcode = -1;
+}
+
 static void read_battery(void)
 {
     status.battery_present = 0;
-    if (!battery_node || !(device_status(battery_node) & 0x10))
+    if (!battery_node)
         return;
-    struct obj *info = evaluate(battery_node, "_BIX");
+    uint64_t sta = device_status(battery_node);
+    if (!polling)
+        kprintf("acpi: battery %c%c%c%c status %x\n", battery_node->name[0], battery_node->name[1],
+                battery_node->name[2], battery_node->name[3], (unsigned)sta);
+    if (!(sta & 0x10))
+        return;
+    struct obj *info = child_named(battery_node, "_BIX") ? evaluate(battery_node, "_BIX") : 0;
     uint32_t full_index = 3;
+    if (child_named(battery_node, "_BIX"))
+        explain("battery _BIX", info);
     if (!info || info->type != T_PKG) {
         obj_drop(info);
         info = evaluate(battery_node, "_BIF");
         full_index = 2;
+        explain("battery _BIF", info);
     }
     struct obj *state = evaluate(battery_node, "_BST");
+    explain("battery _BST", state);
     if (info && info->type == T_PKG && state && state->type == T_PKG && state->length >= 3 &&
         info->length > full_index) {
         uint64_t full = to_int(info->items[full_index]);
@@ -2084,6 +2119,7 @@ static void read_lid(void)
     if (!lid_node)
         return;
     struct obj *v = evaluate(lid_node, "_LID");
+    explain("lid _LID", v);
     if (!v && polling)
         poll_failures++;
     if (v) {
@@ -2203,6 +2239,65 @@ void aml_poll(void)
     polling = false;
     if (poll_failures > 20)
         kprintf("acpi: firmware code kept failing, stopped watching the lid and battery\n");
+}
+
+static struct node *find_with(struct node *n, const char *name, int depth)
+{
+    if (depth > 14)
+        return 0;
+    for (struct node *c = n->child; c; c = c->next) {
+        if (child_named(c, name) && c->value && c->value->type == T_DEVICE)
+            return c;
+        struct node *found = find_with(c, name, depth + 1);
+        if (found)
+            return found;
+    }
+    return 0;
+}
+
+void aml_backlight(bool on)
+{
+    static struct node *panel;
+    static bool searched;
+    static uint64_t saved_level;
+    static bool have_saved;
+    if (!aml_ready)
+        return;
+    if (!searched) {
+        searched = true;
+        panel = find_with(&root_node, "_BCM", 0);
+    }
+    if (!panel)
+        return;
+    struct node *bcm = child_named(panel, "_BCM");
+    if (!on) {
+        struct obj *current = evaluate(panel, "_BQC");
+        if (current) {
+            saved_level = to_int(current);
+            have_saved = true;
+        }
+        obj_drop(current);
+        uint64_t lowest = 0;
+        struct obj *levels = evaluate(panel, "_BCL");
+        if (levels && levels->type == T_PKG && levels->length > 2) {
+            lowest = to_int(levels->items[2]);
+            for (uint32_t i = 2; i < levels->length; i++)
+                if (to_int(levels->items[i]) < lowest)
+                    lowest = to_int(levels->items[i]);
+            if (!have_saved) {
+                saved_level = to_int(levels->items[0]);
+                have_saved = true;
+            }
+        }
+        obj_drop(levels);
+        struct obj *arg = make_int(lowest);
+        obj_drop(run(bcm, &arg, 1));
+        obj_drop(arg);
+    } else if (have_saved) {
+        struct obj *arg = make_int(saved_level);
+        obj_drop(run(bcm, &arg, 1));
+        obj_drop(arg);
+    }
 }
 
 void aml_status(struct flint_power_status *out)

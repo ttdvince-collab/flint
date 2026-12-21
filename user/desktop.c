@@ -28,7 +28,7 @@
 
 enum builtin_id { WINDOW_TERMINAL, WINDOW_FILES, WINDOW_ABOUT, WINDOW_SETTINGS };
 enum dock_item { DOCK_FILES, DOCK_TERMINAL, DOCK_BROWSER, DOCK_NOTES, DOCK_SETTINGS, DOCK_ABOUT, DOCK_COUNT };
-enum menu_item { MENU_SETTINGS, MENU_LOCK, MENU_LOG_OUT, MENU_RESTART, MENU_SHUT_DOWN, MENU_COUNT };
+enum menu_item { MENU_SETTINGS, MENU_LOCK, MENU_LOG_OUT, MENU_SLEEP, MENU_RESTART, MENU_SHUT_DOWN, MENU_COUNT };
 
 struct window {
     bool used;
@@ -81,6 +81,29 @@ static uint64_t last_input;
 static uint64_t fade_start;
 static uint32_t *fade_pixels;
 static bool lid_closed;
+static bool sleeping;
+static uint64_t sleep_started;
+
+static void fade_frame(int level);
+
+static void go_to_sleep(void)
+{
+    if (!fade_pixels || sleeping)
+        return;
+    blank = BLACK;
+    fade_frame(0);
+    sleeping = true;
+    sleep_started = uptime_ms();
+    power(POWER_SLEEP);
+}
+
+static void wake_up(void)
+{
+    if (sleeping) {
+        sleeping = false;
+        power(POWER_WAKE);
+    }
+}
 static int last_minute = -1;
 static uint64_t bounce_start[DOCK_COUNT];
 static bool near_dock;
@@ -107,7 +130,7 @@ static const char *const month_names[] = { "Jan", "Feb", "Mar", "Apr", "May", "J
                                            "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
 static const char *const day_names[] = { "Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed" };
 static const char *const dock_labels[] = { "Files", "Terminal", "Browser", "Notes", "Settings", "About flint" };
-static const char *const menu_labels[] = { "Settings", "Lock Screen", "Log Out", "Restart", "Shut Down" };
+static const char *const menu_labels[] = { "Settings", "Lock Screen", "Log Out", "Sleep", "Restart", "Shut Down" };
 
 static void draw_terminal(int x, int y, int w, int h)
 {
@@ -1148,6 +1171,8 @@ static void choose_menu(int item)
     } else if (item == MENU_LOG_OUT) {
         desktop_close_apps();
         session_lock();
+    } else if (item == MENU_SLEEP) {
+        go_to_sleep();
     } else if (item == MENU_RESTART) {
         power(POWER_REBOOT);
     } else if (item == MENU_SHUT_DOWN) {
@@ -1437,8 +1462,11 @@ static void pump_events(void)
                            event.buttons == mouse_buttons;
         if (idle_report)
             continue;
+        if (sleeping && uptime_ms() - sleep_started < 800)
+            continue;
         last_input = uptime_ms();
         if (blank != AWAKE) {
+            wake_up();
             blank = AWAKE;
             dirty = true;
             continue;
@@ -1488,9 +1516,9 @@ static void watch_lid(void)
     bool open = power_now.lid_open != 0;
     lid_closed = !open;
     if (!open && was_open && fade_pixels) {
-        blank = BLACK;
-        fade_frame(0);
+        go_to_sleep();
     } else if (open && !was_open) {
+        wake_up();
         blank = AWAKE;
         last_input = now;
         dirty = true;
