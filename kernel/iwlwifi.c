@@ -872,6 +872,13 @@ struct bss {
     uint8_t dtim_count;
     uint64_t tsf;
     uint32_t device_time;
+    bool ht;
+    int streams;
+    uint16_t ht_info;
+    uint8_t ampdu;
+    int ht_protection;
+    bool wmm;
+    uint8_t wmm_ac[4][4];
 };
 
 static struct bss bss_list[BSS_MAX];
@@ -894,6 +901,9 @@ static int tx_write_index[2];
 static volatile int tx_read_index[2];
 static volatile int tx_last_status[2];
 static bool connected_data;
+static uint8_t addba_request[9];
+static volatile bool addba_pending;
+static uint16_t qos_sequence;
 static volatile bool iwl_busy;
 
 static uint16_t ie_le16(const uint8_t *p)
@@ -959,6 +969,18 @@ static void record_bss(const uint8_t *frame, size_t bytes)
         } else if (id == 5 && size >= 2) {
             entry->dtim_count = value[0];
             entry->dtim_period = value[1];
+        } else if (id == 45 && size >= 26) {
+            entry->ht = true;
+            entry->ht_info = ie_le16(value);
+            entry->ampdu = value[2];
+            entry->streams = value[4] ? 2 : 1;
+        } else if (id == 61 && size >= 22) {
+            entry->ht_protection = value[2] & 3;
+        } else if (id == 0xdd && size >= 24 && value[0] == 0x00 && value[1] == 0x50 && value[2] == 0xf2 &&
+                   value[3] == 2 && value[4] == 1) {
+            entry->wmm = true;
+            for (int ac = 0; ac < 4; ac++)
+                memcpy(entry->wmm_ac[ac], value + 8 + ac * 4, 4);
         }
         offset += 2u + size;
     }
@@ -1014,6 +1036,11 @@ static void handle_mpdu(const uint8_t *payload, size_t length)
     }
     if ((kind == 0xc0 || kind == 0xa0) && bytes >= 26) {
         kicked_reason = le16(frame + 24);
+        return;
+    }
+    if (kind == 0xd0 && bytes >= 33 && frame[24] == 3 && frame[25] == 0 && !addba_pending) {
+        memcpy(addba_request, frame + 24, 9);
+        addba_pending = true;
         return;
     }
     if ((control & 0x0c) != 0x08)
@@ -1857,7 +1884,11 @@ static int send_mac_context(bool with_bssid, bool associated)
     put32(context + 0x20, cck);
     put32(context + 0x24, ofdm);
     if (with_bssid) {
-        put32(context + 0x28, joined.protection ? 8 : 0);
+        uint32_t protection = joined.protection ? 8 : 0;
+        if (joined.ht && (joined.ht_protection == 1 || joined.ht_protection == 3))
+            protection |= (1u << 23) | (1u << 24);
+        put32(context + 0x28, protection);
+        put32(context + 0x38, (joined.wmm ? 1u : 0) | (joined.ht ? 2u : 0));
         put32(context + 0x2c, !high_band() && (joined.capability & 0x20) ? 0x20 : 0);
         put32(context + 0x30, high_band() || (joined.capability & 0x400) ? 0x10 : 0);
     }
@@ -1868,6 +1899,19 @@ static int send_mac_context(bool with_bssid, bool associated)
         put16(entry + 2, 1023);
         entry[4] = 2;
         entry[5] = (uint8_t)(1u << ac);
+    }
+    if (with_bssid && joined.wmm) {
+        static const int ucode_ac[4] = { 1, 0, 2, 3 };
+        for (int i = 0; i < 4; i++) {
+            const uint8_t *record = joined.wmm_ac[i];
+            int aci = (record[0] >> 5) & 3;
+            uint8_t *entry = context + 0x3c + ucode_ac[aci] * 8;
+            put16(entry, (uint16_t)((1u << (record[1] & 15)) - 1));
+            put16(entry + 2, (uint16_t)((1u << (record[1] >> 4)) - 1));
+            entry[4] = record[0] & 15;
+            entry[5] = (uint8_t)(1u << ucode_ac[aci]);
+            put16(entry + 6, (uint16_t)(ie_le16(record + 2) * 32));
+        }
     }
     uint32_t interval = with_bssid ? joined.interval : 0;
     uint32_t period = joined.dtim_period ? joined.dtim_period : 1;
@@ -1896,7 +1940,17 @@ static int send_station(bool modify, uint8_t modify_mask, uint32_t queues, uint1
     memcpy(station + 8, joined.bssid, 6);
     station[0x10] = 0;
     station[0x11] = modify_mask;
-    put32(station + 0x18, 0x3c020000);
+    uint32_t flags_mask = 0x3c020000;
+    if (aid && joined.ht) {
+        flags_mask |= (0xfu << 19) | (7u << 23);
+        uint32_t flags = (uint32_t)(joined.ampdu & 3) << 19 | (uint32_t)((joined.ampdu >> 2) & 7) << 23;
+        if (joined.streams >= 2)
+            flags |= 1u << 28;
+        put32(station + 0x14, flags);
+        if (joined.wmm)
+            station[0x2e] = 128;
+    }
+    put32(station + 0x18, flags_mask);
     station[0x23] = 0;
     put16(station + 0x24, aid);
     put32(station + 0x28, queues);
@@ -1941,11 +1995,26 @@ static void send_rate_table(void)
     table[0x0f] = 63;
     for (int i = 0; i < 16; i++)
         put32(table + 0x14 + 4 * i, rate_flags(high_band() ? upper_band[i] : low_band[i]));
+    if (joined.ht && assoc_id) {
+        uint32_t sgi = (joined.ht_info & 0x20) ? 0x2000u : 0;
+        int at = 0;
+        if (joined.streams >= 2) {
+            static const int mimo[4] = { 15, 14, 13, 12 };
+            for (int i = 0; i < 4; i++)
+                put32(table + 0x14 + 4 * at++, 0x100u | 0xc000u | sgi | (uint32_t)mimo[i]);
+        }
+        for (int mcs = 7; mcs >= 0 && at < 13; mcs--)
+            put32(table + 0x14 + 4 * at++, 0x100u | 0x4000u | sgi | (uint32_t)mcs);
+        while (at < 16)
+            put32(table + 0x14 + 4 * at++, rate_flags(high_band() ? 12 : 2));
+        table[5] = joined.streams >= 2 ? 4 : 0;
+    }
     send_command(0, 0x4e, table, sizeof(table), 0, 0, 500);
 }
 
-static int tx_frame(int queue, const uint8_t *header, const uint8_t *body, size_t body_length, uint32_t flags,
-                    uint32_t rate, uint8_t tid, uint16_t pm_timeout, bool encrypt)
+static int tx_frame_header(int queue, const uint8_t *header, size_t header_length, const uint8_t *body,
+                           size_t body_length, uint32_t flags, uint32_t rate, uint8_t tid, uint16_t pm_timeout,
+                           bool encrypt)
 {
     int slot_queue = queue - DATA_QUEUE;
     int index = tx_write_index[slot_queue];
@@ -1962,9 +2031,14 @@ static int tx_frame(int queue, const uint8_t *header, const uint8_t *body, size_
     put16(buffer + 2, (uint16_t)(queue << 8 | index));
     uint8_t *command = buffer + 4;
     size_t crypto = encrypt ? 8 : 0;
-    uint16_t length = (uint16_t)(24 + crypto + body_length);
+    uint16_t length = (uint16_t)(header_length + crypto + body_length);
     put16(command, length);
-    put16(command + 2, encrypt ? 0x1000 : 0x0c00);
+    uint16_t assist = (uint16_t)(((header_length + crypto) / 2) << 8);
+    if (header_length & 3)
+        assist |= 0x2000;
+    put16(command + 2, assist);
+    if (header_length & 3)
+        flags |= 0x100000;
     put32(command + 4, flags);
     put32(command + 0x0c, rate);
     command[0x10] = 0;
@@ -1979,7 +2053,7 @@ static int tx_frame(int queue, const uint8_t *header, const uint8_t *body, size_
     command[0x32] = 15;
     command[0x33] = tid;
     put16(command + 0x34, pm_timeout);
-    memcpy(command + 0x38, header, 24);
+    memcpy(command + 0x38, header, header_length);
     if (encrypt)
         command[0x38 + 1] |= 0x40;
     uint8_t *payload = buffer + 256;
@@ -1998,7 +2072,7 @@ static int tx_frame(int queue, const uint8_t *header, const uint8_t *body, size_
     uint8_t *tfd = (uint8_t *)ring->virt + index * 128;
     memset(tfd, 0, 128);
     set_tb(tfd, 0, phys, 20);
-    set_tb(tfd, 1, phys + 20, 4 + 56 + 24 - 20);
+    set_tb(tfd, 1, phys + 20, (uint32_t)((4 + 56 + header_length - 20 + 3) & ~3u));
     set_tb(tfd, 2, phys + 256, (uint32_t)(crypto + body_length));
     uint16_t count = (uint16_t)(length + 8 + (encrypt ? 8 : 0));
     uint16_t *table = (uint16_t *)((uint8_t *)bc_tables.virt + 640 * queue);
@@ -2008,6 +2082,12 @@ static int tx_frame(int queue, const uint8_t *header, const uint8_t *body, size_
     tx_write_index[slot_queue] = (index + 1) & 0xff;
     write32(0x460, (uint32_t)tx_write_index[slot_queue] | (uint32_t)queue << 8);
     return index;
+}
+
+static int tx_frame(int queue, const uint8_t *header, const uint8_t *body, size_t body_length, uint32_t flags,
+                    uint32_t rate, uint8_t tid, uint16_t pm_timeout, bool encrypt)
+{
+    return tx_frame_header(queue, header, 24, body, body_length, flags, rate, tid, pm_timeout, encrypt);
 }
 
 static int send_management(const uint8_t *frame, size_t length, uint16_t pm_timeout)
@@ -2022,15 +2102,24 @@ static int send_ethernet(const uint8_t *frame, size_t length, bool eapol)
     static uint8_t buffer[2400];
     if (length > 1600)
         return -1;
-    size_t size = dot11_from_ethernet(buffer, frame, length, mac_address, joined.bssid, false);
+    bool qos = joined.wmm;
+    size_t size = dot11_from_ethernet(buffer, frame, length, mac_address, joined.bssid, qos);
     if (!size)
         return -1;
     memcpy(buffer + 10, mac_address, 6);
-    uint32_t flags = 0x8 | 0x2000;
+    size_t header = qos ? 26 : 24;
+    uint32_t flags = 0x8;
+    if (qos) {
+        put16(buffer + 22, (uint16_t)(qos_sequence << 4));
+        qos_sequence = (qos_sequence + 1) & 0xfff;
+    } else {
+        flags |= 0x2000;
+    }
     uint32_t rate = rate_flags(lowest_basic_rate());
     if (keys_installed && !eapol)
         flags |= 0x10;
-    return tx_frame(DATA_QUEUE, buffer, buffer + 24, size - 24, flags, rate, 0, eapol ? 2 : 0, keys_installed);
+    return tx_frame_header(DATA_QUEUE, buffer, header, buffer + header, size - header, flags, rate, 0,
+                           eapol ? 2 : 0, keys_installed);
 }
 
 static void wifi_nic_send(const void *frame, size_t length)
@@ -2187,6 +2276,22 @@ static void start_assoc(void)
         memcpy(frame + at, tail, rest);
         length = at + rest;
     }
+    if (joined.wmm) {
+        static const uint8_t wmm[9] = { 0xdd, 0x07, 0x00, 0x50, 0xf2, 0x02, 0x00, 0x01, 0x00 };
+        memcpy(frame + length, wmm, sizeof(wmm));
+        length += sizeof(wmm);
+    }
+    if (joined.ht && joined.wmm) {
+        uint8_t *ht = frame + length;
+        memset(ht, 0, 28);
+        ht[0] = 45;
+        ht[1] = 26;
+        put16(ht + 2, 0x012c);
+        ht[4] = 0x17;
+        ht[5] = 0xff;
+        ht[6] = 0xff;
+        length += 28;
+    }
     assoc_status = -1;
     send_management(frame, length, 3);
     link_state = LINK_ASSOC;
@@ -2248,9 +2353,30 @@ static void process_eapol(void)
     }
 }
 
+static void answer_addba(void)
+{
+    if (!addba_pending)
+        return;
+    uint8_t frame[24 + 9];
+    memset(frame, 0, 24);
+    frame[0] = 0xd0;
+    memcpy(frame + 4, joined.bssid, 6);
+    memcpy(frame + 10, mac_address, 6);
+    memcpy(frame + 16, joined.bssid, 6);
+    frame[24] = 3;
+    frame[25] = 1;
+    frame[26] = addba_request[2];
+    put16(frame + 27, 37);
+    memcpy(frame + 29, addba_request + 3, 4);
+    addba_pending = false;
+    send_management(frame, sizeof(frame), 0);
+}
+
 static void advance_link(void)
 {
     uint64_t now = timer_ticks();
+    if (link_state >= LINK_HANDSHAKE)
+        answer_addba();
     if (kicked_reason >= 0 && link_state != LINK_IDLE) {
         int reason = kicked_reason;
         kicked_reason = -1;
@@ -2392,6 +2518,9 @@ int iwl8000_connect(const char *ssid, const char *password)
         phy_added = true;
     }
     joining = true;
+    assoc_id = 0;
+    qos_sequence = 0;
+    addba_pending = false;
     auth_status = -1;
     assoc_status = -1;
     kicked_reason = -1;
