@@ -5,6 +5,6 @@ bearssl/
 stb/
 nanosvg/
 libwebp/
-icons/
+/icons/
 flint-update.tar
 flint-laptop.zip

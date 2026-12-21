@@ -176,13 +176,8 @@ def cursor_image():
     return image.resize((w, h), Image.LANCZOS)
 
 
-def fluent(icons_dir, name, size):
-    image = Image.open(f"{icons_dir}/{name}_3d.png").convert("RGBa")
-    return image.resize((size, size), Image.LANCZOS).convert("RGBA")
-
-
 def photopea_icon(path, size):
-    image = Image.open(path).convert("RGBa")
+    image = Image.open(path).convert("RGBA").convert("RGBa")
     return image.resize((size, size), Image.LANCZOS).convert("RGBA")
 
 
@@ -210,12 +205,11 @@ def main():
     dock_dir = "assets/dock"
     for name in ("files", "terminal", "browser", "notes", "settings", "about"):
         emit_icon(out, f"dock_{name}", photopea_icon(f"{dock_dir}/{name}.png", dock))
-    emit_icon(out, "dock_preview", fluent(icons_dir, "framed_picture", dock))
     emit_icon(out, "app_about_large", photopea_icon(f"{dock_dir}/about.png", 128))
-    emit_icon(out, "icon_file", fluent(icons_dir, "page_facing_up", 20))
-    emit_icon(out, "icon_image", fluent(icons_dir, "framed_picture", 20))
-    emit_icon(out, "icon_program", fluent(icons_dir, "package", 20))
-    emit_icon(out, "icon_save", fluent(icons_dir, "floppy_disk", 22))
+    emit_icon(out, "icon_file", photopea_icon(f"{icons_dir}/file.png", 20))
+    emit_icon(out, "icon_image", photopea_icon(f"{icons_dir}/image.png", 20))
+    emit_icon(out, "icon_program", photopea_icon(f"{icons_dir}/program.png", 20))
+    emit_icon(out, "icon_save", photopea_icon(f"{icons_dir}/save.png", 22))
     emit_icon(out, "icon_menu_logo", finish(app_about(18, logo_path), 18))
     emit_icon(out, "cursor_arrow", cursor_image())
     emit_icon(out, "vinbid_small", company_mark(company_path, 22))

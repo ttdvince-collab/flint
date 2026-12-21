@@ -17,9 +17,8 @@ memory management, the network stack and the desktop are flint's own code. Linux
 the build machine that runs the compiler, the way a workshop is not part of the table built
 in it. A few outside projects end up inside the image, all fetched by `make` and none of them
 a kernel: the Limine bootloader, the BearSSL library that the browser uses for TLS, stb_image
-for PNG, JPEG, GIF and BMP, nanosvg for SVG and libwebp's decoder for WebP. The dock icons
-were drawn for flint in Photopea (`assets/dock/`); the small file icons are Microsoft's Fluent Emoji
-(see Credits). The Inter and JetBrains Mono fonts are turned
+for PNG, JPEG, GIF and BMP, nanosvg for SVG and libwebp's decoder for WebP. All the icons
+were drawn for flint in Photopea (`assets/dock/` and `assets/icons/`). The Inter and JetBrains Mono fonts are turned
 into bitmaps at build time.
 
 ## What it does
@@ -55,7 +54,7 @@ make
 
 The first `make` downloads the Limine v9 binary release into `limine/`, BearSSL v0.6 into
 `bearssl/`, pinned versions of stb_image into `stb/`, nanosvg into `nanosvg/` and libwebp
-into `libwebp/`, and the Fluent Emoji icons into `icons/`. It builds
+into `libwebp/`. It builds
 BearSSL for flint, bakes the fonts and icons, and turns the system's CA bundle into the browser's
 list of trusted root certificates. The result is
 `flint.iso`, a hybrid image that boots from CD or USB on BIOS and UEFI machines.
@@ -263,9 +262,7 @@ full speed), and machines with more than one xHCI controller.
 
 ## Credits
 
-- Dock icons: drawn for flint in Photopea; the About icon uses the flint cat logo.
-- File icons: [Fluent Emoji](https://github.com/microsoft/fluentui-emoji) 3D set, copyright
-  Microsoft Corporation, MIT license.
+- Icons: drawn for flint in Photopea; the About icon uses the flint cat logo.
 - Time zone detection: [ip-api.com](https://ip-api.com) (free endpoint, no account).
 - [Limine](https://github.com/limine-bootloader/limine) bootloader, BSD 2-clause.
 - [BearSSL](https://bearssl.org), MIT.

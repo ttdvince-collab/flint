@@ -12,7 +12,6 @@ BEARSSL_TAG := v0.6
 STB_COMMIT := 6b5799bae8a1fe3792691ef4b72ae26434c3e799
 NANOSVG_COMMIT := 239e102ec2c691f2902e20ace2ed36ee4a35cfe6
 LIBWEBP_TAG := v1.5.0
-FLUENT_COMMIT := 1ffb34c752ecf5d402f04cfb4b392c77f57c54bc
 CA_BUNDLE := /etc/ssl/certs/ca-certificates.crt
 
 BUILD := build
@@ -72,12 +71,9 @@ $(ASSETS_C): tools/mkassets.py assets/logo.png assets/vinbid.png
 	mkdir -p $(dir $@)
 	$(PYTHON) tools/mkassets.py $(FONT) assets/logo.png assets/vinbid.png $@
 
-icons/gear_3d.png: tools/fetch_icons.py
-	$(PYTHON) tools/fetch_icons.py icons $(FLUENT_COMMIT)
-
-$(UI_ASSETS_C): tools/mkui.py assets/logo.png assets/vinbid.png icons/gear_3d.png $(wildcard assets/dock/*.png)
+$(UI_ASSETS_C): tools/mkui.py assets/logo.png assets/vinbid.png $(wildcard assets/dock/*.png) $(wildcard assets/icons/*.png)
 	mkdir -p $(dir $@)
-	$(PYTHON) tools/mkui.py assets/logo.png assets/vinbid.png icons $@
+	$(PYTHON) tools/mkui.py assets/logo.png assets/vinbid.png assets/icons $@
 
 bearssl/inc/bearssl.h:
 	rm -rf bearssl
