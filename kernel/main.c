@@ -103,6 +103,7 @@ void kmain(void)
     update_apply();
     perm_load();
     net_init();
+    wifi_init();
     hda_init();
     proc_init();
     int pid = proc_spawn("bin/desktop", "");

@@ -1,3 +1,4 @@
+#include "network.h"
 #include "desktop.h"
 
 #define FIELD_WIDTH 260
@@ -304,6 +305,12 @@ static void draw_setup(void)
         ui_field_draw(&screen, center_x(FIELD_WIDTH), field_top(i), FIELD_WIDTH, &fields[i], placeholders[i],
                       focus == i);
     draw_zone_picker();
+    if (screen.width >= 1100) {
+        int panel_x = 48;
+        int panel_y = field_top(0) - 110;
+        ui_round_tint(&screen, panel_x - 20, panel_y - 18, 400, network_panel_height() + 30, 14, 0x000000, 90);
+        network_panel_draw(&screen, panel_x, panel_y, 360, true);
+    }
     int button_top = field_top(SETUP_FIELDS + 1) + 18;
     ui_button(&screen, center_x(FIELD_WIDTH), button_top, FIELD_WIDTH, "Create Account", true);
     if (!accounts_persistent())
@@ -390,6 +397,8 @@ static void try_login(void)
 
 void session_key(int key)
 {
+    if (state == SESSION_SETUP && network_panel_key(key))
+        return;
     if (key == '\t' && state == SESSION_SETUP) {
         focus = (focus + 1) % SETUP_FIELDS;
     } else if (key == '\n') {
@@ -420,6 +429,8 @@ void session_click(void)
         return;
     }
     if (state == SESSION_SETUP) {
+        if (screen.width >= 1100 && network_panel_click(mouse_x - 48, mouse_y - (field_top(0) - 110), 360))
+            return;
         for (int i = 0; i < SETUP_FIELDS; i++)
             if (inside(center_x(FIELD_WIDTH), field_top(i), FIELD_WIDTH, UI_FIELD_HEIGHT))
                 focus = i;

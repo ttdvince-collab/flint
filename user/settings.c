@@ -1,3 +1,4 @@
+#include "network.h"
 #include "desktop.h"
 
 #define SIDEBAR 170
@@ -8,10 +9,10 @@
 #define THUMB_HEIGHT 99
 #define FIELD_WIDTH 220
 
-enum page { PAGE_GENERAL, PAGE_STORE, PAGE_ACCOUNT, PAGE_USERS, PAGE_WALLPAPER, PAGE_COUNT };
+enum page { PAGE_GENERAL, PAGE_NETWORK, PAGE_STORE, PAGE_ACCOUNT, PAGE_USERS, PAGE_WALLPAPER, PAGE_COUNT };
 enum field_id { FIELD_NAME, FIELD_CURRENT, FIELD_NEW, FIELD_ADD_NAME, FIELD_ADD_PASSWORD, FIELD_COUNT };
 
-static const char *const page_names[PAGE_COUNT] = { "General", "App Store", "Account", "Users", "Wallpaper" };
+static const char *const page_names[PAGE_COUNT] = { "General", "Network", "App Store", "Account", "Users", "Wallpaper" };
 
 static enum page page;
 static struct ui_field fields[FIELD_COUNT];
@@ -375,6 +376,8 @@ void settings_draw(int x, int y, int w, int h)
         return;
     if (page == PAGE_GENERAL)
         draw_general(x, y, w);
+    else if (page == PAGE_NETWORK)
+        network_panel_draw(&screen, x + content_x(), y + PAD, w - content_x() - PAD, false);
     else if (page == PAGE_STORE)
         draw_store(x, y, w);
     else if (page == PAGE_ACCOUNT)
@@ -509,6 +512,8 @@ void settings_click(int x, int y)
     focus = -1;
     if (page == PAGE_GENERAL)
         click_general(x, y);
+    else if (page == PAGE_NETWORK)
+        network_panel_click(x - content_x(), y - PAD, SETTINGS_WIDTH - content_x() - PAD);
     else if (page == PAGE_STORE)
         click_store(x, y, SETTINGS_WIDTH);
     else if (page == PAGE_ACCOUNT)
@@ -521,6 +526,8 @@ void settings_click(int x, int y)
 
 bool settings_key(int key)
 {
+    if (page == PAGE_NETWORK)
+        return network_panel_key(key);
     if (focus < 0)
         return false;
     if (key == '\n') {

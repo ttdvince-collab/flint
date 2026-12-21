@@ -144,6 +144,13 @@ static int64_t sys_unlink(uint64_t path_address)
     return removed ? 0 : -1;
 }
 
+static int64_t sys_wifi(int op, uint64_t address, size_t size)
+{
+    if (size > 4096 || (size && !user_range(address, size)))
+        return -1;
+    return wifi_call(op, size ? (void *)address : 0, size);
+}
+
 static int64_t sys_user(int op, uint32_t value)
 {
     struct process *process = proc_current();
@@ -519,6 +526,8 @@ static int64_t invoke(struct interrupt_frame *f)
         return sys_power((int)f->rdi);
     case SYS_AUDIO:
         return sys_audio((int)f->rdi, f->rsi, f->rdx);
+    case SYS_WIFI:
+        return sys_wifi((int)f->rdi, f->rsi, f->rdx);
     case SYS_USER:
         return sys_user((int)f->rdi, (uint32_t)f->rsi);
     case SYS_CHMOD:

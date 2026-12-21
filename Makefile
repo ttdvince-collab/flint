@@ -13,6 +13,9 @@ STB_COMMIT := 6b5799bae8a1fe3792691ef4b72ae26434c3e799
 NANOSVG_COMMIT := 239e102ec2c691f2902e20ace2ed36ee4a35cfe6
 LIBWEBP_TAG := v1.5.0
 QUICKJS_COMMIT := 6daaa0f12ac4614ffe81376f6f86cc962d4693e7
+FIRMWARE_URL := https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain
+WIFI_FIRMWARE := iwlwifi-ty-a0-gf-a0-89.ucode iwlwifi-so-a0-gf-a0-89.ucode iwlwifi-ty-a0-gf-a0.pnvm iwlwifi-so-a0-gf-a0.pnvm
+WIFI_FIRMWARE_FILES := $(addprefix firmware/,$(WIFI_FIRMWARE)) firmware/LICENCE.iwlwifi-firmware
 CA_BUNDLE := /etc/ssl/certs/ca-certificates.crt
 
 BUILD := build
@@ -36,7 +39,7 @@ BEARSSL_CFLAGS := -target x86_64-unknown-none-elf -std=gnu17 -O2 -w -ffreestandi
 COMMON_SOURCES := $(wildcard common/*.c)
 KERNEL_SOURCES := $(wildcard kernel/*.c)
 USER_LIB_SOURCES := user/lib.c user/libc.c user/math.c user/libm.c user/terminal.c user/shell.c user/ui.c
-WEB_SOURCES := user/jsengine.c user/dom.c user/script.c user/url.c user/http.c user/html.c user/css.c user/image.c user/accounts.c user/session.c \
+WEB_SOURCES := user/network.c user/jsengine.c user/dom.c user/script.c user/url.c user/http.c user/html.c user/css.c user/image.c user/accounts.c user/session.c \
 	user/settings.c user/wallpaper.c user/clock.c user/update.c user/store.c
 PROGRAMS := desktop fetch hello crash panic web browser edit view music js
 WEB_PROGRAMS := web browser desktop view js
@@ -196,9 +199,19 @@ $(addprefix $(BUILD)/rootfs/bin/,$(WEB_PROGRAMS)): $(BUILD)/rootfs/bin/%: $(BUIL
 	$(LD) -nostdlib -static -z max-page-size=0x1000 -T user/linker.ld $< $(BUILD)/libweb.a $(BUILD)/libbearssl.a \
 		$(BUILD)/libwebpdec.a $(BUILD)/libquickjs.a $(BUILD)/libflint.a -o $@
 
-$(BUILD)/initrd.tar: $(PROGRAM_BINARIES) $(ROOTFS_FILES) assets/wallpaper-stars.jpg $(BUILD)/flint.elf limine.conf LICENSE
+firmware/LICENCE.iwlwifi-firmware:
+	mkdir -p firmware
+	curl -fsSL -o $@ $(FIRMWARE_URL)/LICENSES/LICENCE.iwlwifi-firmware
+
+firmware/%:
+	mkdir -p firmware
+	curl -fsSL -o $@ $(FIRMWARE_URL)/intel/iwlwifi/$*
+
+$(BUILD)/initrd.tar: $(PROGRAM_BINARIES) $(ROOTFS_FILES) assets/wallpaper-stars.jpg $(BUILD)/flint.elf limine.conf LICENSE \
+		$(WIFI_FIRMWARE_FILES)
 	cp $(ROOTFS_FILES) $(BUILD)/rootfs/
-	mkdir -p $(BUILD)/rootfs/wallpapers $(BUILD)/rootfs/system
+	mkdir -p $(BUILD)/rootfs/wallpapers $(BUILD)/rootfs/system $(BUILD)/rootfs/system/firmware
+	cp $(WIFI_FIRMWARE_FILES) $(BUILD)/rootfs/system/firmware/
 	cp assets/wallpaper-stars.jpg $(BUILD)/rootfs/wallpapers/stars.jpg
 	cp $(BUILD)/flint.elf $(BUILD)/rootfs/system/kernel.elf
 	cp limine.conf $(BUILD)/rootfs/system/limine.conf

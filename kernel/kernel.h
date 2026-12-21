@@ -291,6 +291,14 @@ bool e1000_init(uint8_t mac[6], struct nic *nic);
 bool rtl8169_init(uint8_t mac[6], struct nic *nic);
 
 void net_init(void);
+void wifi_init(void);
+int64_t wifi_call(int op, void *argument, size_t size);
+void wifi_set_state(int state, const char *fmt, ...);
+void wifi_set_chip(const char *name);
+void wifi_add_network(const char *ssid, int signal, bool secure, int channel);
+bool iwl_probe(void);
+int iwl_scan(void);
+int iwl_connect(const char *ssid, const char *password);
 void net_attach(struct nic *card, const uint8_t mac[6]);
 void net_detach(void);
 void net_tick(void);

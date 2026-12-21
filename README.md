@@ -37,6 +37,7 @@ into bitmaps at build time.
 | Syscalls | `int 0x80`: files, processes, clock, randomness, memory, framebuffer, input, console, system info, DNS, TCP and app windows |
 | Filesystem | in-memory filesystem loaded from a USTAR initrd, plus `disk/` for files on a FAT32 volume labeled FLINT: they load at boot and are written back when a program closes them |
 | Sound | Intel High Definition Audio controllers (the codec path is set up from its widget graph), 44.1 kHz stereo 16-bit output, and a Music app that plays WAV files |
+| Wi-Fi | Settings > Network and first-run setup show the connection, the Wi-Fi chip, a network list and a password box; Intel AX210/AX211 firmware start (no scanning or connecting yet) |
 | Network | Intel e1000 and e1000e family (82540 through I219), Realtek RTL8111/8168/8169, USB phone tethering (CDC NCM, CDC ECM and RNDIS, plugged in at boot or later), Ethernet, ARP, IPv4, UDP, DHCP client, DNS resolver, TCP client with retransmission |
 | Web | HTTP/1.1 and HTTPS (TLS 1.2 through BearSSL, certificates checked against the Mozilla roots), kept-alive connections, gzip, redirects, chunked transfers, GET and POST forms, an HTML layout engine with proportional fonts, links, headings, lists, code, tables, PNG/JPEG/GIF/BMP/SVG/WebP images including inline SVG, and a CSS engine with variables, `clamp()`, `vw` units, modern media queries such as `(width>=1012px)`, colors, gradients, font sizes and weights, alignment, margins, padding, centered page widths, borders, side-by-side flex and grid columns (`grid-template-columns`, `grid-column`, named `grid-template-areas`), closed `<details>` menus and visually hidden elements |
 | JavaScript | QuickJS (ES2023 with classes, async/await, BigInt, regular expressions, Proxy) running page scripts: inline and external `<script>` tags, `document.write`, a document model with `getElementById`, `querySelector(All)` and CSS selectors, `createElement`, `innerHTML`, `textContent`, attributes, `classList`, `style`, `dataset`, events with bubbling (`addEventListener`, `onclick`, `DOMContentLoaded`, `load`, clicks, typing, form submit), timers, ES modules (`import`, `export`, import maps, dynamic `import()`), `requestAnimationFrame`, `fetch` and `XMLHttpRequest`, `localStorage`, `location`, `history`, `URL`, `JSON`, `atob`/`btoa` and a small `Intl`; the page redraws when scripts change it, and the `js` command runs JavaScript in the terminal |
@@ -249,7 +250,11 @@ full speed), and machines with more than one xHCI controller.
   program started by an account runs as that account. Without a FLINT disk, accounts and file
   owners last until shutdown.
 - Devices plugged into a hub after boot are not noticed until the hub itself is replugged.
-  USB sticks must be plugged in before boot. USB audio has no driver. USB tethering was tested with QEMU's RNDIS device only; CDC NCM (most
+  USB sticks must be plugged in before boot. USB audio has no driver. Wi-Fi is in progress: flint finds Intel Wi-Fi chips, and on AX210 and
+  AX211 it loads Intel's firmware and starts it, with the step it reached shown in Settings > Network.
+  Scanning, connecting and WPA2 are not written yet, other Intel chips are only recognized, and other
+  brands (Realtek, MediaTek, Qualcomm, Broadcom) are not recognized at all. None of the Wi-Fi code has
+  run on a real chip yet. USB tethering was tested with QEMU's RNDIS device only; CDC NCM (most
   current Android phones) and CDC ECM have not been tried, and iPhones use their own protocol, which flint does not speak.
 - Only the first FAT32 volume labeled FLINT is used, only its top folder, and at most 24 MB of
   it is loaded at boot (8 MB per file).
@@ -274,6 +279,7 @@ full speed), and machines with more than one xHCI controller.
 - [Limine](https://github.com/limine-bootloader/limine) bootloader, BSD 2-clause.
 - [BearSSL](https://bearssl.org), MIT.
 - [QuickJS](https://bellard.org/quickjs/) JavaScript engine by Fabrice Bellard and Charlie Gordon, MIT.
+- Intel Wi-Fi firmware from [linux-firmware](https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git), redistributable under Intel's license (`system/firmware/LICENCE.iwlwifi-firmware`). The Wi-Fi driver follows the hardware interface of Intel's iwlwifi driver, which is available under the BSD 3-clause license.
 - [stb_image](https://github.com/nothings/stb), public domain.
 - [nanosvg](https://github.com/memononen/nanosvg), zlib.
 - [libwebp](https://chromium.googlesource.com/webm/libwebp), BSD 3-clause, copyright Google.

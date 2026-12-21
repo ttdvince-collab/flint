@@ -49,6 +49,7 @@ enum flint_syscall {
     SYS_CHMOD,
     SYS_CHOWN,
     SYS_STAT,
+    SYS_WIFI,
     SYS_COUNT
 };
 
@@ -89,6 +90,48 @@ enum flint_user_op {
     USER_GET_EUID,
     USER_SET_EUID,
     USER_SET_UID
+};
+
+#define WIFI_NETWORKS_MAX 32
+
+enum flint_wifi_op {
+    WIFI_INFO,
+    WIFI_SCAN,
+    WIFI_NETWORKS,
+    WIFI_CONNECT,
+    WIFI_DISCONNECT
+};
+
+enum flint_wifi_state {
+    WIFI_ABSENT,
+    WIFI_UNSUPPORTED,
+    WIFI_FAILED,
+    WIFI_STARTING,
+    WIFI_READY,
+    WIFI_SCANNING,
+    WIFI_CONNECTING,
+    WIFI_CONNECTED
+};
+
+struct flint_wifi_info {
+    uint8_t state;
+    uint8_t network_count;
+    uint16_t reserved;
+    char chip[48];
+    char status[112];
+    char ssid[33];
+};
+
+struct flint_wifi_network {
+    char ssid[33];
+    int8_t signal;
+    uint8_t secure;
+    uint8_t channel;
+};
+
+struct flint_wifi_connect {
+    char ssid[33];
+    char password[64];
 };
 
 struct flint_stat {

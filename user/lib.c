@@ -139,6 +139,26 @@ int file_stat(const char *path, struct flint_stat *info)
     return (int)syscall2(SYS_STAT, path, info);
 }
 
+int wifi_info(struct flint_wifi_info *info)
+{
+    return (int)syscall3(SYS_WIFI, WIFI_INFO, info, sizeof(*info));
+}
+
+int wifi_scan(void)
+{
+    return (int)syscall3(SYS_WIFI, WIFI_SCAN, 0, 0);
+}
+
+int wifi_networks(struct flint_wifi_network *list, int max)
+{
+    return (int)syscall3(SYS_WIFI, WIFI_NETWORKS, list, (size_t)max * sizeof(*list));
+}
+
+int wifi_connect(const struct flint_wifi_connect *request)
+{
+    return (int)syscall3(SYS_WIFI, WIFI_CONNECT, request, sizeof(*request));
+}
+
 uint32_t become_system(void)
 {
     uint32_t saved = geteuid();
