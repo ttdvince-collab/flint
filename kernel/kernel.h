@@ -297,6 +297,7 @@ void wifi_set_state(int state, const char *fmt, ...);
 void wifi_set_chip(const char *name);
 void wifi_add_network(const char *ssid, int signal, bool secure, int channel);
 bool iwl_probe(void);
+void iwl_start(void);
 int iwl_scan(void);
 int iwl_connect(const char *ssid, const char *password);
 void net_attach(struct nic *card, const uint8_t mac[6]);

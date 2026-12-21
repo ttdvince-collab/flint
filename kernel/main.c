@@ -11,6 +11,11 @@ __attribute__((used, section(".limine_requests"))) static volatile struct limine
     .revision = 0,
 };
 
+__attribute__((used, section(".limine_requests"))) static volatile struct limine_kernel_file_request kernel_file_request = {
+    .id = LIMINE_KERNEL_FILE_REQUEST,
+    .revision = 0,
+};
+
 __attribute__((used, section(".limine_requests"))) static volatile struct limine_module_request module_request = {
     .id = LIMINE_MODULE_REQUEST,
     .revision = 0,
@@ -102,14 +107,31 @@ void kmain(void)
     storage_init();
     update_apply();
     perm_load();
-    net_init();
-    wifi_init();
-    hda_init();
+    bool safe = false;
+    if (kernel_file_request.response && kernel_file_request.response->kernel_file &&
+        kernel_file_request.response->kernel_file->cmdline) {
+        const char *cmdline = kernel_file_request.response->kernel_file->cmdline;
+        for (const char *c = cmdline; *c; c++)
+            if (!strncmp(c, "safe", 4))
+                safe = true;
+    }
+    if (safe) {
+        kprintf("boot: safe mode, skipping the network, wi-fi and sound\n");
+    } else {
+        kprintf("boot: starting the network\n");
+        net_init();
+        kprintf("boot: looking for wi-fi\n");
+        wifi_init();
+        kprintf("boot: starting sound\n");
+        hda_init();
+    }
+    kprintf("boot: starting the desktop\n");
     proc_init();
     int pid = proc_spawn("bin/desktop", "");
     if (pid < 0)
         panic("could not start bin/desktop");
     kprintf("proc: started desktop as pid %d\n", pid);
+    kprintf("boot: starting the other cpu cores\n");
     smp_start();
     for (;;)
         __asm__ volatile("sti; hlt");

@@ -164,11 +164,14 @@ bool e1000_init(uint8_t mac[6], struct nic *nic)
     struct pci_device *dev = pci_find_id(supported, sizeof(supported) / sizeof(supported[0]));
     if (!dev)
         return false;
+    pci_write(dev, 0x04, pci_read(dev, 0x04) | 0x6);
     registers = pci_map_bar(dev, 0, 0x20000);
     reg_write(REG_IMC, 0xffffffff);
     reg_write(REG_CTRL, reg_read(REG_CTRL) | CTRL_RESET);
-    for (int i = 0; i < 1000000 && (reg_read(REG_CTRL) & CTRL_RESET); i++)
-        ;
+    for (int i = 0; i < 25000; i++)
+        inb(0x80);
+    for (int i = 0; i < 100000 && (reg_read(REG_CTRL) & CTRL_RESET); i++)
+        inb(0x80);
     reg_write(REG_IMC, 0xffffffff);
     reg_write(REG_CTRL, reg_read(REG_CTRL) | CTRL_ASDE | CTRL_SLU);
     uint32_t low = reg_read(REG_RAL);

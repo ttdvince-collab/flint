@@ -14,6 +14,11 @@ static char note[112];
 static uint64_t last_refresh;
 static struct flint_wifi_info wifi;
 
+static bool hit(int px, int py, int x, int y, int w, int h)
+{
+    return px >= x && px < x + w && py >= y && py < y + h;
+}
+
 static void refresh(void)
 {
     if (uptime_ms() - last_refresh < 500 && last_refresh)
@@ -70,7 +75,9 @@ void network_panel_draw(struct surface *s, int x, int y, int width, bool dark)
     str_copy(line, wifi.status[0] ? wifi.status : "No Wi-Fi chip found", sizeof(line));
     line[ui_fit(&face_small, line, width - 96)] = 0;
     ui_text(s, x, y + 72, line, &face_small, quiet);
-    if (wifi.state >= WIFI_STARTING)
+    if (wifi.state == WIFI_STOPPED || wifi.state == WIFI_FAILED)
+        ui_button(s, x + width - 86, y + 52, 86, wifi.state == WIFI_FAILED ? "Retry" : "Start", true);
+    else if (wifi.state >= WIFI_STARTING)
         ui_button(s, x + width - 86, y + 52, 86, wifi.state == WIFI_SCANNING ? "Scanning" : "Scan", false);
     if (wifi.state < WIFI_STARTING)
         return;
@@ -98,10 +105,6 @@ void network_panel_draw(struct surface *s, int x, int y, int width, bool dark)
         ui_text(s, x, bottom + 40, note, &face_small, dark ? 0xfca5a5 : 0xdc2626);
 }
 
-static bool hit(int px, int py, int x, int y, int w, int h)
-{
-    return px >= x && px < x + w && py >= y && py < y + h;
-}
 
 static void connect_selected(void)
 {
@@ -122,6 +125,13 @@ static void connect_selected(void)
 bool network_panel_click(int x, int y, int width)
 {
     password_focus = false;
+    if ((wifi.state == WIFI_STOPPED || wifi.state == WIFI_FAILED) && hit(x, y, width - 86, 52, 86, UI_FIELD_HEIGHT)) {
+        str_copy(note, "Starting Wi-Fi, the screen may pause for a few seconds...", sizeof(note));
+        wifi_start();
+        note[0] = 0;
+        last_refresh = 0;
+        return true;
+    }
     if (wifi.state < WIFI_STARTING)
         return false;
     if (wifi.state >= WIFI_STARTING && hit(x, y, width - 86, 52, 86, UI_FIELD_HEIGHT)) {

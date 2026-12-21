@@ -202,6 +202,8 @@ struct dma {
 };
 
 static const struct chip *chip;
+static struct pci_device *found_device;
+static bool started;
 static volatile uint8_t *regs;
 static struct section sections[MAX_SECTIONS];
 static int section_count;
@@ -608,7 +610,7 @@ static bool load_chunk(uint32_t destination, uint32_t length)
     write32(FH_TCSR_BUF_STS(FH_SERVICE_CHANNEL), (1u << 20) | (1u << 12) | 0x3);
     write32(FH_TCSR_CONFIG(FH_SERVICE_CHANNEL), 0x80000000u | 0x00100000u);
     release_access();
-    for (int waited = 0; waited < 5000000; waited += 50) {
+    for (int waited = 0; waited < 1000000; waited += 50) {
         if (read32(CSR_INT) & INT_FH_TX) {
             write32(CSR_INT, INT_FH_TX);
             write32(CSR_FH_INT_STATUS, 0x3);
@@ -809,12 +811,24 @@ bool iwl_probe(void)
         wifi_set_state(WIFI_UNSUPPORTED, "%s found. This chip is not supported yet.", chip->name);
         return true;
     }
+    found_device = dev;
+    wifi_set_state(WIFI_STOPPED, "%s found. Press Start to turn it on.", chip->name);
+    return true;
+}
+
+void iwl_start(void)
+{
+    if (!found_device || started)
+        return;
+    started = true;
+    section_count = 0;
+    iml = 0;
+    rx_read = 0;
     wifi_set_state(WIFI_STARTING, "Starting %s", chip->name);
     if (chip->family == FAMILY_GEN3)
-        boot_gen3(dev);
+        boot_gen3(found_device);
     else
-        boot_8000(dev);
-    return true;
+        boot_8000(found_device);
 }
 
 int iwl_scan(void)

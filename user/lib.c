@@ -144,6 +144,11 @@ int wifi_info(struct flint_wifi_info *info)
     return (int)syscall3(SYS_WIFI, WIFI_INFO, info, sizeof(*info));
 }
 
+int wifi_start(void)
+{
+    return (int)syscall3(SYS_WIFI, WIFI_START, 0, 0);
+}
+
 int wifi_scan(void)
 {
     return (int)syscall3(SYS_WIFI, WIFI_SCAN, 0, 0);

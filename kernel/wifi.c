@@ -74,6 +74,11 @@ int64_t wifi_call(int op, void *argument, size_t size)
         str_copy(info.ssid, request.ssid, sizeof(info.ssid));
         return iwl_connect(request.ssid, request.password);
     }
+    case WIFI_START:
+        if (info.state != WIFI_STOPPED && info.state != WIFI_FAILED)
+            return -1;
+        iwl_start();
+        return 0;
     case WIFI_DISCONNECT:
         info.ssid[0] = 0;
         if (info.state == WIFI_CONNECTED)

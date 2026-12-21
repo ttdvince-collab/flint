@@ -99,13 +99,15 @@ enum flint_wifi_op {
     WIFI_SCAN,
     WIFI_NETWORKS,
     WIFI_CONNECT,
-    WIFI_DISCONNECT
+    WIFI_DISCONNECT,
+    WIFI_START
 };
 
 enum flint_wifi_state {
     WIFI_ABSENT,
     WIFI_UNSUPPORTED,
     WIFI_FAILED,
+    WIFI_STOPPED,
     WIFI_STARTING,
     WIFI_READY,
     WIFI_SCANNING,
