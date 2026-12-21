@@ -42,6 +42,8 @@
 #define FW_EXTENDED_END 0x57fff
 #define INT_FH_TX (1u << 27)
 #define TLV_SEC_INIT 20
+#define FH_TSSR_TX_STATUS 0x1eb0
+#define FH_TSSR_TX_ERROR 0x1eb8
 
 #define IF_CONFIG_HAP_WAKE_L1A 0x00080000
 #define IF_CONFIG_NIC_READY 0x00400000
@@ -203,7 +205,6 @@ struct dma {
 
 static const struct chip *chip;
 static struct pci_device *found_device;
-static bool started;
 static volatile uint8_t *regs;
 static struct section sections[MAX_SECTIONS];
 static int section_count;
@@ -594,6 +595,8 @@ static void boot_gen3(const struct pci_device *dev)
 
 static struct dma chunk_buffer;
 static struct dma legacy_rbd;
+static char load_error[96];
+static int failed_section = -1;
 
 static bool load_chunk(uint32_t destination, uint32_t length)
 {
@@ -601,6 +604,7 @@ static bool load_chunk(uint32_t destination, uint32_t length)
     write32(CSR_FH_INT_STATUS, 0x3);
     if (!grab_access()) {
         release_access();
+        format(load_error, sizeof(load_error), "the chip did not wake up, gp %x", read32(CSR_GP_CNTRL));
         return false;
     }
     write32(FH_TCSR_CONFIG(FH_SERVICE_CHANNEL), 0);
@@ -610,14 +614,30 @@ static bool load_chunk(uint32_t destination, uint32_t length)
     write32(FH_TCSR_BUF_STS(FH_SERVICE_CHANNEL), (1u << 20) | (1u << 12) | 0x3);
     write32(FH_TCSR_CONFIG(FH_SERVICE_CHANNEL), 0x80000000u | 0x00100000u);
     release_access();
+    uint32_t idle_bit = (1u << FH_SERVICE_CHANNEL) << 16;
     for (int waited = 0; waited < 1000000; waited += 50) {
-        if (read32(CSR_INT) & INT_FH_TX) {
+        uint32_t cause = read32(CSR_INT);
+        uint32_t fh = read32(CSR_FH_INT_STATUS);
+        bool idle = false;
+        if (waited >= 2000 && grab_access())
+            idle = (read32(FH_TSSR_TX_STATUS) & idle_bit) != 0;
+        if (waited >= 2000)
+            release_access();
+        if ((cause & INT_FH_TX) || (fh & 0x3) || idle) {
             write32(CSR_INT, INT_FH_TX);
             write32(CSR_FH_INT_STATUS, 0x3);
             return true;
         }
         delay_us(50);
     }
+    uint32_t status = 0, error = 0;
+    if (grab_access()) {
+        status = read32(FH_TSSR_TX_STATUS);
+        error = read32(FH_TSSR_TX_ERROR);
+    }
+    release_access();
+    format(load_error, sizeof(load_error), "no done signal, int %x fh %x tx %x err %x", read32(CSR_INT),
+           read32(CSR_FH_INT_STATUS), status, error);
     return false;
 }
 
@@ -648,6 +668,7 @@ static bool load_cpu(int cpu, int *index)
     for (; i < section_count; i++) {
         if (sections[i].offset == SECTION_CPU_SEPARATOR || sections[i].offset == SECTION_PAGING_SEPARATOR)
             break;
+        failed_section = i;
         if (!load_section(&sections[i]))
             return false;
         if (!grab_access()) {
@@ -764,6 +785,8 @@ static void boot_8000(const struct pci_device *dev)
         wifi_set_state(WIFI_FAILED, "%s: not enough memory for the firmware (step 3 of 5)", chip->name);
         return;
     }
+    pci_write(dev, 0x04, pci_read(dev, 0x04) | 0x400);
+    write32(CSR_INT_MASK, INT_FH_TX);
     write32(CSR_UCODE_DRV_GP1_CLR, 0x2);
     write_prph_old(WFPM_GP2, 0x01010101);
     if (!write_prph_old(RELEASE_CPU_RESET, 1u << 24)) {
@@ -772,15 +795,18 @@ static void boot_8000(const struct pci_device *dev)
     }
     int index = 0;
     if (!load_cpu(1, &index) || !load_cpu(2, &index)) {
-        wifi_set_state(WIFI_FAILED, "%s did not take the firmware (step 4 of 5, section %d)", chip->name, index);
+        wifi_set_state(WIFI_FAILED, "%s did not take firmware section %d of %d (step 4 of 5): %s", chip->name,
+                       failed_section + 1, section_count, load_error);
         return;
     }
+    write32(CSR_INT_MASK, INT_ALIVE | INT_SW_ERR | INT_HW_ERR);
     uint32_t cause = 0;
     for (int waited = 0; waited < 2000000 && !(cause & (INT_ALIVE | INT_SW_ERR | INT_HW_ERR)); waited += 100) {
         cause = read32(CSR_INT);
         delay_us(100);
     }
     write32(CSR_INT, cause);
+    write32(CSR_INT_MASK, 0);
     if (!(cause & INT_ALIVE)) {
         wifi_set_state(WIFI_FAILED, "%s firmware did not start (step 4 of 5, cause %x)", chip->name, cause);
         return;
@@ -818,12 +844,13 @@ bool iwl_probe(void)
 
 void iwl_start(void)
 {
-    if (!found_device || started)
+    if (!found_device)
         return;
-    started = true;
     section_count = 0;
     iml = 0;
     rx_read = 0;
+    failed_section = -1;
+    load_error[0] = 0;
     wifi_set_state(WIFI_STARTING, "Starting %s", chip->name);
     if (chip->family == FAMILY_GEN3)
         boot_gen3(found_device);

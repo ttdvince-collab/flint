@@ -53,7 +53,7 @@ int network_panel_height(void)
 
 static int list_top(void)
 {
-    return 112;
+    return 124;
 }
 
 static int bottom_top(void)
@@ -72,9 +72,23 @@ void network_panel_draw(struct surface *s, int x, int y, int width, bool dark)
     line[ui_fit(&face_small, line, width)] = 0;
     ui_text(s, x, y + 22, line, &face_small, quiet);
     ui_text(s, x, y + 50, wifi.chip[0] ? wifi.chip : "Wi-Fi", &face_ui_bold, text);
-    str_copy(line, wifi.status[0] ? wifi.status : "No Wi-Fi chip found", sizeof(line));
-    line[ui_fit(&face_small, line, width - 96)] = 0;
-    ui_text(s, x, y + 72, line, &face_small, quiet);
+    const char *status = wifi.status[0] ? wifi.status : "No Wi-Fi chip found";
+    for (int row = 0; row < 3 && *status; row++) {
+        str_copy(line, status, sizeof(line));
+        int fit = ui_fit(&face_small, line, width - 96);
+        if (status[fit]) {
+            int cut = fit;
+            while (cut > 0 && line[cut] != ' ')
+                cut--;
+            if (cut > 0)
+                fit = cut;
+        }
+        line[fit] = 0;
+        ui_text(s, x, y + 72 + row * 15, line, &face_small, quiet);
+        status += fit;
+        while (*status == ' ')
+            status++;
+    }
     if (wifi.state == WIFI_STOPPED || wifi.state == WIFI_FAILED)
         ui_button(s, x + width - 86, y + 52, 86, wifi.state == WIFI_FAILED ? "Retry" : "Start", true);
     else if (wifi.state >= WIFI_STARTING)
