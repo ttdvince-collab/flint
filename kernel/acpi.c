@@ -204,13 +204,10 @@ void acpi_init(void)
     acpi_wide = wide;
 }
 
-static void enter_acpi_mode(void);
-
 void acpi_late_init(void)
 {
     if (!acpi_root || !dsdt_table)
         return;
-    enter_acpi_mode();
     load_aml(acpi_root, acpi_wide);
 }
 

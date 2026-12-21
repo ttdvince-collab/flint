@@ -93,6 +93,8 @@ static struct node *battery_node;
 static struct node *adapter_node;
 static bool aml_ready;
 static struct flint_power_status status;
+static bool polling;
+static int poll_failures;
 
 static struct obj *eval(struct frame *f, const uint8_t **p, const uint8_t *end);
 
@@ -1745,7 +1747,8 @@ static struct obj *eval(struct frame *f, const uint8_t **pp, const uint8_t *end)
             break;
         case 0x22: {
             uint64_t ms = eval_int(f, &p, end);
-            stall((ms > 20 ? 20 : ms) * 1000);
+            uint64_t cap = polling ? 1 : 20;
+            stall((ms > cap ? cap : ms) * 1000);
             break;
         }
         case 0x23: {
@@ -1945,7 +1948,7 @@ static void add_builtin(const char *name, struct obj *value)
 static struct obj *run(struct node *n, struct obj **args, int count)
 {
     aml_error = false;
-    budget = 200000;
+    budget = polling ? 20000 : 200000;
     struct obj *r = call_method(n, args, count, 0);
     bool failed = aml_error;
     aml_error = false;
@@ -2115,6 +2118,8 @@ static void read_lid(void)
     if (!lid_node)
         return;
     struct obj *v = evaluate(lid_node, "_LID");
+    if (!v && polling)
+        poll_failures++;
     if (v) {
         status.lid_present = 1;
         status.lid_open = to_int(v) ? 1 : 0;
@@ -2136,25 +2141,27 @@ static void read_adapter(void)
 
 static void handle_ec_events(void)
 {
-    if (!ec_node)
+    if (!ec_node || ec_failures > 8)
         return;
-    for (int i = 0; i < 8; i++) {
-        uint8_t s = inb(ec_command);
-        if (s == 0xff || !(s & 0x20))
-            return;
-        if (!ec_wait(2, false))
-            return;
-        outb(ec_command, 0x84);
-        if (!ec_wait(1, true))
-            return;
-        uint8_t query = inb(ec_data);
-        if (!query)
-            return;
-        static const char hex[] = "0123456789ABCDEF";
-        char name[4] = { '_', 'Q', hex[query >> 4], hex[query & 15] };
-        struct node *method = child_named(ec_node, name);
-        if (method)
-            obj_drop(run(method, 0, 0));
+    uint8_t s = inb(ec_command);
+    if (s == 0xff || !(s & 0x20))
+        return;
+    if (!ec_wait(2, false))
+        return;
+    outb(ec_command, 0x84);
+    if (!ec_wait(1, true))
+        return;
+    uint8_t query = inb(ec_data);
+    if (!query)
+        return;
+    static const char hex[] = "0123456789ABCDEF";
+    char name[4] = { '_', 'Q', hex[query >> 4], hex[query & 15] };
+    struct node *method = child_named(ec_node, name);
+    if (method) {
+        struct obj *r = run(method, 0, 0);
+        if (!r)
+            poll_failures++;
+        obj_drop(r);
     }
 }
 
@@ -2212,20 +2219,30 @@ void aml_init(const uint8_t *dsdt, const uint8_t *const *ssdts, int ssdt_count, 
 
 void aml_poll(void)
 {
-    if (!aml_ready)
+    if (!aml_ready || poll_failures > 20)
         return;
-    static uint64_t last_lid, last_battery;
+    static uint64_t last_event, last_lid, last_battery;
     uint64_t now = timer_ticks();
-    handle_ec_events();
-    if (now - last_lid >= 500) {
-        last_lid = now;
-        read_lid();
+    polling = true;
+    if (now - last_event >= 100) {
+        last_event = now;
+        handle_ec_events();
     }
-    if (now - last_battery >= 10000) {
+    if (now - last_lid >= 1000) {
+        last_lid = now;
+        bool had = status.lid_present;
+        read_lid();
+        if (lid_node && !status.lid_present && had)
+            poll_failures++;
+    }
+    if (now - last_battery >= 30000) {
         last_battery = now;
         read_battery();
         read_adapter();
     }
+    polling = false;
+    if (poll_failures > 20)
+        kprintf("acpi: firmware code kept failing, stopped watching the lid and battery\n");
 }
 
 void aml_status(struct flint_power_status *out)

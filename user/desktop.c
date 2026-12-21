@@ -1437,8 +1437,6 @@ static void pump_events(void)
                            event.buttons == mouse_buttons;
         if (idle_report)
             continue;
-        if (lid_closed)
-            continue;
         last_input = uptime_ms();
         if (blank != AWAKE) {
             blank = AWAKE;
