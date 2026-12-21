@@ -229,6 +229,7 @@ $(BUILD)/initrd.tar: $(PROGRAM_BINARIES) $(ROOTFS_FILES) assets/wallpaper-stars.
 	cp limine/BOOTX64.EFI $(BUILD)/rootfs/system/boot/BOOTX64.EFI
 	cp tools/laptop/limine.conf $(BUILD)/rootfs/system/boot/limine.conf
 	cp LICENSE $(BUILD)/rootfs/system/license.txt
+	cp /usr/share/doc/fonts-unifont/copyright $(BUILD)/rootfs/system/license-unifont.txt
 	printf '%s\n' "$(VERSION)" > $(BUILD)/rootfs/system/version.txt
 	tar --format=ustar -cf $@ -C $(BUILD)/rootfs .
 
