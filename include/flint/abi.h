@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 
-#define FLINT_VERSION "0.9.3"
+#define FLINT_VERSION "0.9.4"
 
 enum flint_syscall {
     SYS_EXIT,
