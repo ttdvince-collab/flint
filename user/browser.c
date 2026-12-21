@@ -54,7 +54,7 @@ static const char home_page[] =
     "<form action=\"https://html.duckduckgo.com/html/\" method=\"post\"><input name=\"q\" size=\"40\" "
     "placeholder=\"Search the web with DuckDuckGo\"> <input type=\"submit\" value=\"Search\"></form>"
     "<h2>Favorites</h2><ul>"
-    "<li><a href=\"https://www.google.com/\">Google</a></li>"
+    "<li><a href=\"https://html.duckduckgo.com/html/\">DuckDuckGo</a></li>"
     "<li><a href=\"https://en.wikipedia.org/wiki/Cat\">Wikipedia: Cat</a></li>"
     "<li><a href=\"https://news.ycombinator.com/\">Hacker News</a></li>"
     "<li><a href=\"https://lite.cnn.com/\">CNN Lite</a></li>"
