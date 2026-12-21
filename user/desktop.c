@@ -67,6 +67,18 @@ static uint32_t corner_saved[4][RADIUS * RADIUS];
 static bool menu_open;
 static int last_hover = -1;
 static bool cursor_moved;
+
+#ifndef IDLE_MS
+#define IDLE_MS (15 * 60 * 1000)
+#endif
+#define FADE_MS 2000
+
+enum blank_state { AWAKE, FADING, BLACK };
+
+static enum blank_state blank;
+static uint64_t last_input;
+static uint64_t fade_start;
+static uint32_t *fade_pixels;
 static uint32_t under_cursor[32 * 32];
 static int under_x;
 static int under_y;
@@ -1296,6 +1308,16 @@ static void pump_events(void)
 {
     struct flint_event event;
     while (poll_event(&event)) {
+        bool idle_report = event.type == EVENT_MOUSE && !event.dx && !event.dy && !event.wheel &&
+                           event.buttons == mouse_buttons;
+        if (idle_report)
+            continue;
+        last_input = uptime_ms();
+        if (blank != AWAKE) {
+            blank = AWAKE;
+            dirty = true;
+            continue;
+        }
         if (event.type == EVENT_MOUSE)
             handle_mouse(&event);
         else if (event.type == EVENT_KEY)
@@ -1312,6 +1334,44 @@ static void pump_console(uint64_t *position)
         if (windows[WINDOW_TERMINAL].visible)
             dirty = true;
     }
+}
+
+static void fade_frame(int level)
+{
+    size_t count = (size_t)screen.width * screen.height;
+    uint32_t scale = (uint32_t)level;
+    for (size_t i = 0; i < count; i++) {
+        uint32_t pixel = screen.pixels[i];
+        uint32_t red_blue = ((pixel & 0xff00ff) * scale >> 8) & 0xff00ff;
+        uint32_t green = ((pixel & 0x00ff00) * scale >> 8) & 0x00ff00;
+        fade_pixels[i] = red_blue | green;
+    }
+    fb_present(fade_pixels, 0, 0, screen.width, screen.height);
+}
+
+static bool screen_blanking(void)
+{
+    uint64_t now = uptime_ms();
+    if (blank == AWAKE) {
+        if (now - last_input < IDLE_MS || !fade_pixels)
+            return false;
+        if (dirty) {
+            render();
+            dirty = false;
+        }
+        blank = FADING;
+        fade_start = now;
+    }
+    if (blank == FADING) {
+        uint64_t elapsed = now - fade_start;
+        if (elapsed >= FADE_MS) {
+            fade_frame(0);
+            blank = BLACK;
+        } else {
+            fade_frame((int)(256 - elapsed * 256 / FADE_MS));
+        }
+    }
+    return true;
 }
 
 static void tick(uint64_t *last_blink)
@@ -1351,12 +1411,19 @@ int main(void)
     uint64_t console_position = 0;
     printf("welcome to flint %s by vinbid. type help, or try fetch\n", FLINT_VERSION);
     uint64_t last_blink = 0;
+    fade_pixels = malloc((size_t)screen.width * screen.height * 4);
+    last_input = uptime_ms();
     for (;;) {
         pump_events();
         pump_console(&console_position);
         if (session_active())
             sync_apps();
         tick(&last_blink);
+        if (screen_blanking()) {
+            cursor_moved = false;
+            sleep_ms(blank == BLACK ? 50 : 8);
+            continue;
+        }
         if (dirty) {
             render();
             dirty = false;
