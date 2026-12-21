@@ -1455,10 +1455,6 @@ static bool run_calibration(char *step, size_t step_size)
     }
     kprintf("wifi: address %x:%x:%x:%x:%x:%x\n", mac_address[0], mac_address[1], mac_address[2], mac_address[3],
             mac_address[4], mac_address[5]);
-    uint8_t coex[8];
-    put32(coex, 1);
-    put32(coex + 4, 0x15);
-    send_command(0, 0x9b, coex, sizeof(coex), 0, 0, 500);
     if (!command_ok("antenna setup", step, step_size, send_command(0, 0x98, antennas, 4, 0, 0, 500)))
         return false;
     init_complete = false;
