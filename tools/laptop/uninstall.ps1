@@ -15,6 +15,11 @@ try {
         bcdedit /delete $guid | Out-Null
         Write-Host "Removed the boot entry flint ($guid)."
     }
+    $data = "${letter}:\flint"
+    if (Test-Path $data) {
+        Remove-Item -Recurse -Force $data
+        Write-Host "Removed flint's saved files from the EFI partition."
+    }
     if (Test-Path $target) {
         Remove-Item -Recurse -Force $target
         Write-Host 'Removed flint from the EFI partition.'

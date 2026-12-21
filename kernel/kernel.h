@@ -269,6 +269,7 @@ void storage_init(void);
 void ahci_init(void);
 void nvme_init(void);
 bool fat_mount(struct block_device *dev, uint64_t start);
+bool fat_mount_installed(struct block_device *dev, uint64_t start);
 bool fat_save(const char *name, const uint8_t *data, size_t size);
 bool fat_delete(const char *name);
 bool fat_owns(const char *path);

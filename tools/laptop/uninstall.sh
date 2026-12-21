@@ -28,6 +28,10 @@ if [ -f /etc/grub.d/41_flint ]; then
     fi
     echo "Removed flint from the GRUB menu."
 fi
+if [ -n "$esp" ] && [ -d "$esp/flint" ]; then
+    rm -rf "$esp/flint"
+    echo "Removed flint's saved files from the EFI partition."
+fi
 if [ -n "$target" ] && [ -d "$target" ]; then
     rm -rf "$target"
     echo "Removed flint from the EFI partition."

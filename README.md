@@ -182,7 +182,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 It copies Limine, the kernel and the initrd into `\EFI\limine\` on the EFI system partition
 (about 16 MB) and adds a "flint" entry to the firmware boot menu with `bcdedit`. Nothing else on
 the disk changes and Windows still starts by default; pick flint from the boot menu (often F12,
-F9 or Esc). Turn off Secure Boot first. `uninstall.ps1` removes the entry and the files.
+F9 or Esc). Turn off Secure Boot first. `uninstall.ps1` removes the entry and the files. When flint was installed this way and no FLINT volume is plugged in, it keeps accounts and files in a `flint` folder on that same EFI partition, so nothing else is needed to save them.
 
 On Linux (tested only for syntax so far, written for UEFI distributions with GRUB such as Linux
 Mint and Ubuntu), unzip it and run `sudo sh install.sh` in that folder. It copies the same files
@@ -263,7 +263,7 @@ full speed), and machines with more than one xHCI controller.
   brands (Realtek, MediaTek, Qualcomm, Broadcom) are not recognized at all. None of the Wi-Fi code has
   run on a real chip yet. USB tethering was tested with QEMU's RNDIS device only; CDC NCM (most
   current Android phones) and CDC ECM have not been tried, and iPhones use their own protocol, which flint does not speak.
-- Only the first FAT32 volume labeled FLINT is used, only its top folder, and at most 24 MB of
+- Only the first FAT32 volume labeled FLINT is used (or, on a laptop kit install with none, the `flint` folder on the EFI partition), only that one folder, and at most 24 MB of
   it is loaded at boot (8 MB per file).
 - TLS is version 1.2 through BearSSL. Sites that only accept TLS 1.3 will not load.
 - The fonts cover Latin, Greek and Cyrillic. Other scripts and emoji show as a replacement

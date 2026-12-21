@@ -649,6 +649,105 @@ bool fat_mount(struct block_device *dev, uint64_t start)
     return true;
 }
 
+static char lower_ascii(char c)
+{
+    return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c;
+}
+
+static bool same_name(const char *a, const char *b)
+{
+    while (*a && lower_ascii(*a) == lower_ascii(*b)) {
+        a++;
+        b++;
+    }
+    return !*a && !*b;
+}
+
+static bool match_folded(const struct entry *entry, void *context)
+{
+    struct search *search = context;
+    if (!same_name(entry->name, search->name))
+        return true;
+    search->found = *entry;
+    search->matched = true;
+    return false;
+}
+
+static bool find_in(uint32_t directory, const char *name, struct entry *out)
+{
+    uint32_t saved = volume.root_cluster;
+    volume.root_cluster = directory;
+    struct search search = { .name = name };
+    walk_root(match_folded, &search);
+    volume.root_cluster = saved;
+    if (search.matched)
+        *out = search.found;
+    return search.matched;
+}
+
+static uint32_t make_folder(uint32_t parent, const char *name)
+{
+    uint32_t folder = allocate_cluster(0);
+    if (!folder)
+        return 0;
+    memset(cluster_buffer, 0, volume.cluster_bytes);
+    memcpy(cluster_buffer, ".          ", 11);
+    cluster_buffer[11] = ATTR_DIRECTORY;
+    put16(cluster_buffer + 20, (uint16_t)(folder >> 16));
+    put16(cluster_buffer + 26, (uint16_t)folder);
+    memcpy(cluster_buffer + ENTRY_SIZE, "..         ", 11);
+    cluster_buffer[ENTRY_SIZE + 11] = ATTR_DIRECTORY;
+    uint32_t up = parent == volume.root_cluster ? 0 : parent;
+    put16(cluster_buffer + ENTRY_SIZE + 20, (uint16_t)(up >> 16));
+    put16(cluster_buffer + ENTRY_SIZE + 26, (uint16_t)up);
+    if (!write_cluster(folder, cluster_buffer))
+        return 0;
+    uint32_t saved = volume.root_cluster;
+    volume.root_cluster = parent;
+    bool created = create_entry(name, folder, 0);
+    struct entry entry;
+    bool found = created && find_entry(name, &entry);
+    volume.root_cluster = saved;
+    if (!found)
+        return 0;
+    struct position where = entry.slots[entry.slot_count - 1];
+    if (!read_cluster(where.cluster, cluster_buffer))
+        return 0;
+    cluster_buffer[where.index * ENTRY_SIZE + 11] = ATTR_DIRECTORY;
+    put32(cluster_buffer + where.index * ENTRY_SIZE + 28, 0);
+    return write_cluster(where.cluster, cluster_buffer) ? folder : 0;
+}
+
+bool fat_mount_installed(struct block_device *dev, uint64_t start)
+{
+    if (mounted || !read_boot_sector(dev, start))
+        return false;
+    cluster_buffer = kmalloc(volume.cluster_bytes);
+    fat_sector = kmalloc(volume.sector_size);
+    if (!cluster_buffer || !fat_sector)
+        return false;
+    fat_cached = 0xffffffff;
+    struct entry efi, limine, kernel, folder;
+    if (!find_in(volume.root_cluster, "EFI", &efi) || !(efi.attributes & ATTR_DIRECTORY) ||
+        !find_in(efi.cluster, "limine", &limine) || !(limine.attributes & ATTR_DIRECTORY) ||
+        !find_in(limine.cluster, "flint.elf", &kernel))
+        return false;
+    uint32_t directory;
+    if (find_in(volume.root_cluster, "flint", &folder) && (folder.attributes & ATTR_DIRECTORY))
+        directory = folder.cluster;
+    else
+        directory = make_folder(volume.root_cluster, "flint");
+    if (!directory)
+        return false;
+    volume.root_cluster = directory;
+    mounted = true;
+    struct loader loader = { 0, 0 };
+    walk_root(load_file, &loader);
+    kprintf("disk: using the flint folder on the EFI partition of %s, %d files (%u KiB) loaded into disk/\n",
+            dev->name, loader.count, (unsigned)(loader.total / 1024));
+    return true;
+}
+
 bool fat_owns(const char *path)
 {
     return mounted && !strncmp(path, PREFIX, sizeof(PREFIX) - 1);
