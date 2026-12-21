@@ -160,8 +160,16 @@ struct file_node {
     size_t size;
     size_t capacity;
     bool dirty;
+    uint32_t owner;
+    uint32_t mode;
     struct file_node *next;
 };
+
+bool perm_can_read(const struct file_node *node, uint32_t user);
+bool perm_can_write(const struct file_node *node, uint32_t user);
+bool perm_can_create(const char *path, uint32_t user);
+void perm_load(void);
+void perm_save(void);
 
 void fs_init(const void *archive, size_t size);
 void update_apply(void);
@@ -203,6 +211,8 @@ struct process {
     uint64_t heap_end;
     int last_cpu;
     int switches;
+    uint32_t uid;
+    uint32_t euid;
     struct open_file files[MAX_FILES];
 };
 

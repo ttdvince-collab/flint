@@ -11,6 +11,7 @@ struct account {
     uint8_t salt[16];
     uint8_t hash[32];
     char photo[FLINT_NAME_MAX];
+    uint32_t uid;
 };
 
 int accounts_load(struct account *list, int max);

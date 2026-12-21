@@ -9,9 +9,32 @@ static void command_help(int argc, char **argv)
 {
     (void)argc;
     (void)argv;
-    puts("commands: help ls cat open write cp rm ps run net lsdev echo uptime clear reboot shutdown");
+    puts("commands: help ls cat open write cp rm chmod whoami ps run net lsdev echo uptime clear reboot shutdown");
     puts("programs: fetch web browser hello crash panic");
     puts("any program in bin/ can be started by name, for example: web example.com");
+}
+
+static const char *default_user_name(uint32_t uid)
+{
+    return uid == FLINT_ROOT ? "system" : "user";
+}
+
+static const char *(*user_name)(uint32_t uid) = default_user_name;
+
+void shell_set_user_names(const char *(*lookup)(uint32_t uid))
+{
+    user_name = lookup ? lookup : default_user_name;
+}
+
+static const char *mode_name(uint32_t mode)
+{
+    if ((mode & FLINT_MODE_PUBLIC) == FLINT_MODE_PUBLIC)
+        return "public";
+    if ((mode & FLINT_MODE_SHARED) == FLINT_MODE_SHARED)
+        return "shared";
+    if ((mode & FLINT_MODE_PRIVATE) == FLINT_MODE_PRIVATE)
+        return "private";
+    return "locked";
 }
 
 static void command_ls(int argc, char **argv)
@@ -20,8 +43,40 @@ static void command_ls(int argc, char **argv)
     (void)argv;
     char name[FLINT_NAME_MAX];
     long size;
-    for (int i = 0; (size = readdir(i, name, sizeof(name))) >= 0; i++)
-        printf("  %-40s %ld bytes\n", name, size);
+    for (int i = 0; (size = readdir(i, name, sizeof(name))) >= 0; i++) {
+        struct flint_stat info;
+        if (file_stat(name, &info) == 0)
+            printf("  %-36s %-8s %-10s %ld bytes\n", name, mode_name(info.mode), user_name(info.owner), size);
+        else
+            printf("  %-36s %ld bytes\n", name, size);
+    }
+}
+
+static void command_whoami(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    uint32_t uid = geteuid();
+    printf("%s (user id %u)\n", user_name(uid), uid);
+}
+
+static void command_chmod(int argc, char **argv)
+{
+    if (argc < 3) {
+        puts("usage: chmod <private|shared|public> <file>");
+        puts("  private: only you can open it, shared: everyone can read it, public: everyone can change it");
+        return;
+    }
+    uint32_t mode = !strcmp(argv[1], "private") ? FLINT_MODE_PRIVATE
+                    : !strcmp(argv[1], "shared") ? FLINT_MODE_SHARED
+                    : !strcmp(argv[1], "public") ? FLINT_MODE_PUBLIC
+                                                 : 0;
+    if (!mode) {
+        printf("chmod: %s is not private, shared or public\n", argv[1]);
+        return;
+    }
+    if (chmod(argv[2], mode) < 0)
+        printf("chmod: %s: not your file or no such file\n", argv[2]);
 }
 
 static void command_cat(int argc, char **argv)
@@ -32,7 +87,7 @@ static void command_cat(int argc, char **argv)
     }
     int fd = open(argv[1], 0);
     if (fd < 0) {
-        printf("cat: %s: no such file\n", argv[1]);
+        printf("cat: %s: no such file, or it is not yours\n", argv[1]);
         return;
     }
     char buffer[512];
@@ -96,7 +151,7 @@ static void command_cp(int argc, char **argv)
 static void command_rm(int argc, char **argv)
 {
     if (argc < 2 || unlink(argv[1]) < 0)
-        printf("rm: cannot remove %s\n", argc < 2 ? "(nothing)" : argv[1]);
+        printf("rm: cannot remove %s (missing, open, or not yours)\n", argc < 2 ? "(nothing)" : argv[1]);
 }
 
 static void command_ps(int argc, char **argv)
@@ -224,7 +279,7 @@ struct command {
 };
 
 static const struct command commands[] = {
-    { "help", command_help }, { "ls", command_ls },         { "cat", command_cat },
+    { "help", command_help }, { "ls", command_ls }, { "whoami", command_whoami }, { "chmod", command_chmod },         { "cat", command_cat },
     { "write", command_write }, { "cp", command_cp }, { "open", command_open }, { "rm", command_rm },       { "ps", command_ps },
     { "echo", command_echo },   { "uptime", command_uptime }, { "clear", command_clear },
     { "run", command_run },     { "net", command_net },       { "lsdev", command_lsdev },

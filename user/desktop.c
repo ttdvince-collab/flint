@@ -1344,6 +1344,7 @@ int main(void)
     }
     wallpaper_init();
     session_init();
+    shell_set_user_names(session_user_name);
     init_windows();
     mouse_x = screen.width / 2;
     mouse_y = screen.height / 2;

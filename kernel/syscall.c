@@ -51,7 +51,7 @@ static int64_t sys_write(int fd, uint64_t buffer, size_t length)
         return (int64_t)length;
     }
     struct open_file *file = file_for(fd);
-    if (!file)
+    if (!file || !perm_can_write(file->node, proc_current()->euid))
         return -1;
     size_t written = fs_write(file->node, file->offset, (const void *)buffer, length);
     file->offset += written;
@@ -79,9 +79,23 @@ static int64_t sys_open(uint64_t path_address, int flags)
         fd++;
     if (fd == MAX_FILES)
         return -1;
-    struct file_node *node = (flags & FLINT_O_CREATE) ? fs_create(path) : fs_find(path);
+    uint32_t user = process->euid;
+    struct file_node *existing = fs_find(path);
+    if (flags & FLINT_O_CREATE) {
+        if (existing ? !perm_can_write(existing, user) : !perm_can_create(path, user))
+            return -1;
+    } else if (!existing || !perm_can_read(existing, user)) {
+        return -1;
+    }
+    struct file_node *node = (flags & FLINT_O_CREATE) ? fs_create(path) : existing;
     if (!node)
         return -1;
+    if (!existing) {
+        node->owner = user;
+        node->mode = FLINT_MODE_PRIVATE;
+        if (fat_owns(path))
+            perm_save();
+    }
     if (flags & FLINT_O_CREATE)
         fs_truncate(node);
     process->files[fd] = (struct open_file){ node, 0 };
@@ -118,11 +132,81 @@ static int64_t sys_unlink(uint64_t path_address)
     if (!user_string(path_address, path, sizeof(path)))
         return -1;
     struct file_node *node = fs_find(path);
-    if (!node || proc_file_in_use(node))
+    if (!node || proc_file_in_use(node) || !perm_can_write(node, proc_current()->euid) ||
+        !perm_can_create(path, proc_current()->euid))
         return -1;
-    if (fat_owns(path))
+    bool on_disk = fat_owns(path);
+    if (on_disk)
         fat_delete(fat_name(path));
-    return fs_unlink(path) ? 0 : -1;
+    bool removed = fs_unlink(path);
+    if (on_disk)
+        perm_save();
+    return removed ? 0 : -1;
+}
+
+static int64_t sys_user(int op, uint32_t value)
+{
+    struct process *process = proc_current();
+    switch (op) {
+    case USER_GET_UID:
+        return process->uid;
+    case USER_GET_EUID:
+        return process->euid;
+    case USER_SET_EUID:
+        if (process->uid != FLINT_ROOT && value != process->uid)
+            return -1;
+        process->euid = value;
+        return 0;
+    case USER_SET_UID:
+        if (process->uid != FLINT_ROOT && process->euid != FLINT_ROOT)
+            return -1;
+        process->uid = value;
+        process->euid = value;
+        return 0;
+    default:
+        return -1;
+    }
+}
+
+static int64_t sys_chmod(uint64_t path_address, uint32_t mode)
+{
+    char path[FLINT_NAME_MAX];
+    if (!user_string(path_address, path, sizeof(path)))
+        return -1;
+    struct file_node *node = fs_find(path);
+    uint32_t user = proc_current()->euid;
+    if (!node || (user != FLINT_ROOT && node->owner != user))
+        return -1;
+    node->mode = mode & FLINT_MODE_PUBLIC;
+    if (fat_owns(path))
+        perm_save();
+    return 0;
+}
+
+static int64_t sys_chown(uint64_t path_address, uint32_t owner)
+{
+    char path[FLINT_NAME_MAX];
+    if (!user_string(path_address, path, sizeof(path)))
+        return -1;
+    struct file_node *node = fs_find(path);
+    if (!node || proc_current()->euid != FLINT_ROOT)
+        return -1;
+    node->owner = owner;
+    if (fat_owns(path))
+        perm_save();
+    return 0;
+}
+
+static int64_t sys_stat(uint64_t path_address, uint64_t out)
+{
+    char path[FLINT_NAME_MAX];
+    if (!user_string(path_address, path, sizeof(path)) || !user_range(out, sizeof(struct flint_stat)))
+        return -1;
+    struct file_node *node = fs_find(path);
+    if (!node)
+        return -1;
+    *(struct flint_stat *)out = (struct flint_stat){ node->size, node->owner, node->mode };
+    return 0;
 }
 
 static int64_t sys_spawn(uint64_t path_address, uint64_t args_address)
@@ -435,6 +519,14 @@ static int64_t invoke(struct interrupt_frame *f)
         return sys_power((int)f->rdi);
     case SYS_AUDIO:
         return sys_audio((int)f->rdi, f->rsi, f->rdx);
+    case SYS_USER:
+        return sys_user((int)f->rdi, (uint32_t)f->rsi);
+    case SYS_CHMOD:
+        return sys_chmod(f->rdi, (uint32_t)f->rsi);
+    case SYS_CHOWN:
+        return sys_chown(f->rdi, (uint32_t)f->rsi);
+    case SYS_STAT:
+        return sys_stat(f->rdi, f->rsi);
     case SYS_PANIC:
         panic("panic command run from the terminal");
     default:

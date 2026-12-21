@@ -119,6 +119,8 @@ int proc_spawn(const char *path, const char *args)
     spin_unlock(&sched_lock);
     str_copy(process->name, base_name(path), sizeof(process->name));
     process->heap_end = (end + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1);
+    process->uid = current->euid;
+    process->euid = current->euid;
     process->frame = initial_frame(process, entry, args_address);
     fpu_initial_state(process->fpu);
     int pid = process->pid;

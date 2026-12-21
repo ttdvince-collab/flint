@@ -908,6 +908,15 @@
     }
   };
 
+  let importMap = { imports: {}, scopes: {} };
+  F.setImportMap = (text) => { try { const m = JSON.parse(text); importMap = { imports: m.imports || {}, scopes: m.scopes || {} }; } catch (e) { F.error(e); } };
+  F.importMap = (name) => {
+    const imports = importMap.imports;
+    if (Object.prototype.hasOwnProperty.call(imports, name)) return imports[name];
+    let best = null;
+    for (const key of Object.keys(imports)) if (key.endsWith("/") && name.startsWith(key) && (!best || key.length > best.length)) best = key;
+    return best ? imports[best] + name.slice(best.length) : null;
+  };
   F.finishLoad = () => {
     doc.readyState = "interactive";
     dispatch(doc, "readystatechange");

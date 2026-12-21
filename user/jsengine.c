@@ -148,6 +148,12 @@ void js_engine_set_budget(unsigned ms)
     budget_ms = ms;
 }
 
+void js_engine_refresh_budget(void)
+{
+    if (deadline)
+        deadline = uptime_ms() + budget_ms;
+}
+
 static void log_text(JSContext *ctx, const char *text)
 {
     struct engine *engine = JS_GetContextOpaque(ctx);
@@ -329,5 +335,63 @@ char *js_engine_eval(JSContext *ctx, const char *code, size_t length, const char
     }
     JS_FreeValue(ctx, result);
     js_engine_run_jobs(ctx);
+    return text;
+}
+
+char *js_engine_eval_module(JSContext *ctx, const char *code, size_t length, const char *name, const char *url,
+                            bool *failed)
+{
+    char *terminated = malloc(length + 1);
+    if (!terminated) {
+        *failed = true;
+        return strdup("out of memory");
+    }
+    memcpy(terminated, code, length);
+    terminated[length] = 0;
+    deadline = uptime_ms() + budget_ms;
+    JSValue result = JS_Eval(ctx, terminated, length, name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+    if (!JS_IsException(result)) {
+        JSValue meta = JS_GetImportMeta(ctx, JS_VALUE_GET_PTR(result));
+        if (!JS_IsException(meta)) {
+            JS_SetPropertyStr(ctx, meta, "url", JS_NewString(ctx, url ? url : name));
+            JS_SetPropertyStr(ctx, meta, "main", JS_TRUE);
+        }
+        JS_FreeValue(ctx, meta);
+        result = JS_EvalFunction(ctx, result);
+    }
+    deadline = 0;
+    free(terminated);
+    char *text = 0;
+    *failed = false;
+    if (JS_IsException(result)) {
+        *failed = true;
+        text = js_engine_exception(ctx);
+    } else {
+        js_engine_run_jobs(ctx);
+        if (JS_IsObject(result) && JS_PromiseState(ctx, result) == JS_PROMISE_REJECTED) {
+            *failed = true;
+            JSValue reason = JS_PromiseResult(ctx, result);
+            text = js_engine_describe(ctx, reason);
+            if (JS_IsError(ctx, reason)) {
+                JSValue stack = JS_GetPropertyStr(ctx, reason, "stack");
+                if (JS_IsString(stack)) {
+                    char *trace = js_engine_describe(ctx, stack);
+                    if (trace && text) {
+                        size_t total = strlen(text) + strlen(trace) + 2;
+                        char *joined = malloc(total);
+                        if (joined) {
+                            snprintf(joined, total, "%s\n%s", text, trace);
+                            free(text);
+                            text = joined;
+                        }
+                    }
+                    free(trace);
+                }
+                JS_FreeValue(ctx, stack);
+            }
+            JS_FreeValue(ctx, reason);
+        }
+    }
+    JS_FreeValue(ctx, result);
     return text;
 }

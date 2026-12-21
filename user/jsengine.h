@@ -14,3 +14,6 @@ void js_engine_run_jobs(JSContext *ctx);
 char *js_engine_describe(JSContext *ctx, JSValueConst value);
 char *js_engine_exception(JSContext *ctx);
 void js_engine_set_budget(unsigned ms);
+void js_engine_refresh_budget(void);
+char *js_engine_eval_module(JSContext *ctx, const char *code, size_t length, const char *name, const char *url,
+                            bool *failed);

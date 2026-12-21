@@ -576,6 +576,10 @@ static bool load_file(const struct entry *entry, void *context)
     char path[FLINT_NAME_MAX];
     format(path, sizeof(path), PREFIX "%s", entry->name);
     struct file_node *node = fs_create(path);
+    if (node) {
+        node->owner = FLINT_ROOT;
+        node->mode = FLINT_MODE_PUBLIC;
+    }
     uint8_t *data = entry->size ? kmalloc(entry->size) : 0;
     if (!node || (entry->size && !data)) {
         kfree(data);

@@ -101,6 +101,7 @@ void kmain(void)
     nvme_init();
     storage_init();
     update_apply();
+    perm_load();
     net_init();
     hda_init();
     proc_init();

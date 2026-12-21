@@ -183,13 +183,16 @@ int update_install(char *status, size_t size, bool force)
         }
         return 0;
     }
+    uint32_t saved = become_system();
     int fd = open(UPDATE_PATH, FLINT_O_CREATE);
     bool ok = fd >= 0 && write(fd, result.body, result.body_length) == (long)result.body_length;
     if (fd >= 0)
         close(fd);
+    if (!ok)
+        unlink(UPDATE_PATH);
+    return_from_system(saved);
     http_result_free(&result);
     if (!ok) {
-        unlink(UPDATE_PATH);
         str_copy(status, "Could not save the version to the disk.", size);
         return 0;
     }
@@ -206,7 +209,9 @@ bool update_ready(void)
 bool update_installed(char *version, size_t size)
 {
     version[0] = 0;
+    uint32_t saved = become_system();
     int fd = open(MARKER_PATH, 0);
+    return_from_system(saved);
     if (fd < 0)
         return false;
     long count = read(fd, version, size - 1);
@@ -217,13 +222,16 @@ bool update_installed(char *version, size_t size)
 
 void update_remove(char *status, size_t size)
 {
+    uint32_t saved = become_system();
     unlink(UPDATE_PATH);
+    return_from_system(saved);
     downloaded = false;
     str_copy(status, "Restart to go back to the version on the boot disk.", size);
 }
 
 void factory_reset(void)
 {
+    become_system();
     char names[64][FLINT_NAME_MAX];
     int count = 0;
     char name[FLINT_NAME_MAX];

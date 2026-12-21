@@ -45,6 +45,10 @@ enum flint_syscall {
     SYS_POWER,
     SYS_AUDIO,
     SYS_PANIC,
+    SYS_USER,
+    SYS_CHMOD,
+    SYS_CHOWN,
+    SYS_STAT,
     SYS_COUNT
 };
 
@@ -71,6 +75,27 @@ struct flint_net_info {
 };
 
 #define FLINT_O_CREATE 1
+#define FLINT_ROOT 0
+#define FLINT_OWNER_READ 1
+#define FLINT_OWNER_WRITE 2
+#define FLINT_OTHER_READ 4
+#define FLINT_OTHER_WRITE 8
+#define FLINT_MODE_PRIVATE (FLINT_OWNER_READ | FLINT_OWNER_WRITE)
+#define FLINT_MODE_SHARED (FLINT_MODE_PRIVATE | FLINT_OTHER_READ)
+#define FLINT_MODE_PUBLIC (FLINT_MODE_SHARED | FLINT_OTHER_WRITE)
+
+enum flint_user_op {
+    USER_GET_UID,
+    USER_GET_EUID,
+    USER_SET_EUID,
+    USER_SET_UID
+};
+
+struct flint_stat {
+    uint64_t size;
+    uint32_t owner;
+    uint32_t mode;
+};
 
 #define FLINT_DEVICE_NAME 64
 

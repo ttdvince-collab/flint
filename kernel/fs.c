@@ -27,6 +27,8 @@ void fs_init(const void *archive, size_t size)
                 fs_truncate(node);
                 fs_write(node, 0, cursor + 512, length);
                 node->dirty = false;
+                node->owner = FLINT_ROOT;
+                node->mode = FLINT_MODE_SHARED;
             }
         }
         cursor += 512 + ((length + 511) & ~(size_t)511);

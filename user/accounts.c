@@ -26,7 +26,9 @@ static const char *settings_path(void)
 
 static long read_file(const char *path, char *buffer, size_t size)
 {
+    uint32_t saved = become_system();
     int fd = open(path, 0);
+    return_from_system(saved);
     if (fd < 0)
         return -1;
     long total = 0;
@@ -40,11 +42,12 @@ static long read_file(const char *path, char *buffer, size_t size)
 
 static bool write_file(const char *path, const char *text, size_t length)
 {
+    uint32_t saved = become_system();
     int fd = open(path, FLINT_O_CREATE);
-    if (fd < 0)
-        return false;
-    bool ok = write(fd, text, length) == (long)length;
-    close(fd);
+    bool ok = fd >= 0 && write(fd, text, length) == (long)length;
+    if (fd >= 0)
+        close(fd);
+    return_from_system(saved);
     return ok;
 }
 
@@ -93,11 +96,14 @@ static bool parse_account(char *line, struct account *account)
     char *salt = next_field(&cursor, '\t');
     char *hash = next_field(&cursor, '\t');
     char *photo = next_field(&cursor, '\t');
+    char *uid = next_field(&cursor, '\t');
     if (!name[0])
         return false;
     memset(account, 0, sizeof(*account));
     str_copy(account->name, name, sizeof(account->name));
     str_copy(account->photo, photo, sizeof(account->photo));
+    for (const char *c = uid; *c >= '0' && *c <= '9'; c++)
+        account->uid = account->uid * 10 + (uint32_t)(*c - '0');
     return from_hex(salt, strlen(salt), account->salt, sizeof(account->salt)) &&
            from_hex(hash, strlen(hash), account->hash, sizeof(account->hash));
 }
@@ -118,6 +124,15 @@ int accounts_load(struct account *list, int max)
         if (parse_account(line, &list[count]))
             count++;
     }
+    for (int i = 0; i < count; i++) {
+        if (list[i].uid)
+            continue;
+        uint32_t next = 1000;
+        for (int j = 0; j < count; j++)
+            if (list[j].uid >= next)
+                next = list[j].uid + 1;
+        list[i].uid = next;
+    }
     return count;
 }
 
@@ -129,8 +144,8 @@ bool accounts_save(const struct account *list, int count)
         char salt[33], hash[65];
         to_hex(list[i].salt, sizeof(list[i].salt), salt);
         to_hex(list[i].hash, sizeof(list[i].hash), hash);
-        used += (size_t)format(text + used, sizeof(text) - used, "%s\t%s\t%s\t%s\n", list[i].name, salt, hash,
-                               list[i].photo);
+        used += (size_t)format(text + used, sizeof(text) - used, "%s\t%s\t%s\t%s\t%u\n", list[i].name, salt, hash,
+                               list[i].photo, list[i].uid);
     }
     return write_file(accounts_path(), text, used);
 }

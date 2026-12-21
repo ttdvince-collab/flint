@@ -38,6 +38,7 @@ void session_draw(void);
 void session_key(int key);
 void session_click(void);
 void session_lock(void);
+const char *session_user_name(uint32_t uid);
 struct account *session_user(void);
 struct account *session_accounts(int *count);
 bool session_save(void);

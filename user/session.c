@@ -67,8 +67,19 @@ bool session_save(void)
     return accounts_save(accounts, account_count);
 }
 
+const char *session_user_name(uint32_t uid)
+{
+    if (uid == FLINT_ROOT)
+        return "system";
+    for (int i = 0; i < account_count; i++)
+        if (accounts[i].uid == uid)
+            return accounts[i].name;
+    return "unknown";
+}
+
 void session_lock(void)
 {
+    seteuid(FLINT_ROOT);
     state = SESSION_LOGIN;
     message[0] = 0;
     reset_fields();
@@ -110,6 +121,10 @@ bool session_add(const char *name, const char *password, char *error, size_t siz
     struct account *account = &accounts[account_count++];
     memset(account, 0, sizeof(*account));
     str_copy(account->name, name, sizeof(account->name));
+    account->uid = 1000;
+    for (int i = 0; i < account_count - 1; i++)
+        if (accounts[i].uid >= account->uid)
+            account->uid = accounts[i].uid + 1;
     account_set_password(account, password);
     if (!session_save()) {
         str_copy(error, "Could not save the account", size);
@@ -338,6 +353,7 @@ void session_draw(void)
 
 static void finish_login(void)
 {
+    seteuid(accounts[current].uid);
     state = SESSION_ACTIVE;
     message[0] = 0;
     reset_fields();

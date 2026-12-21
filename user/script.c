@@ -13,6 +13,7 @@
 #define EXECUTED 0x10000
 #define MAX_SCRIPTS 48
 #define PAGE_BUDGET_MS 9000
+#define MAX_MODULES 150
 #define LOG_LINES 60
 
 extern const unsigned char flint_prelude[];
@@ -41,6 +42,7 @@ static script_progress progress_hook;
 static int scripts_run;
 static uint64_t page_started;
 static bool budget_spent;
+static int modules_loaded;
 
 static void touch(struct dom_node *node)
 {
@@ -948,10 +950,20 @@ static const JSCFunctionListEntry flint_functions[] = {
     JS_CFUNC_DEF("submit", 1, flint_submit),
 };
 
+static bool module_type(const struct dom_node *script)
+{
+    const char *type = dom_get_attr(script, "type");
+    return type && (!strcmp(type, "module") || !strcmp(type, "MODULE"));
+}
+
 static bool javascript_type(const struct dom_node *script)
 {
     const char *type = dom_get_attr(script, "type");
+    if (dom_get_attr(script, "nomodule"))
+        return false;
     if (!type || !type[0])
+        return true;
+    if (module_type(script))
         return true;
     char lowered[48];
     size_t i = 0;
@@ -963,10 +975,13 @@ static bool javascript_type(const struct dom_node *script)
            !strcmp(lowered, "application/ecmascript") || !strcmp(lowered, "text/jscript");
 }
 
+static bool modules_allowed;
+
 static struct dom_node *next_script(struct dom_node *node)
 {
     for (struct dom_node *child = node->first; child; child = child->next) {
-        if (child->type == DOM_ELEMENT && !strcmp(child->tag, "script") && !(child->listen & EXECUTED))
+        if (child->type == DOM_ELEMENT && !strcmp(child->tag, "script") && !(child->listen & EXECUTED) &&
+            (modules_allowed || !module_type(child) || !loading))
             return child;
         if (child->type == DOM_ELEMENT && !strcmp(child->tag, "template"))
             continue;
@@ -1017,6 +1032,99 @@ static void run_code(const char *code, size_t length, const char *name)
     free(result);
 }
 
+static void run_module(const char *code, size_t length, const char *name, const char *url)
+{
+    bool failed = false;
+    char *result = js_engine_eval_module(ctx, code, length, name, url, &failed);
+    if (failed)
+        report(result ? result : "module error");
+    free(result);
+}
+
+static char *import_map_lookup(JSContext *c, const char *name)
+{
+    JSValue fn = JS_GetPropertyStr(c, flint_object, "importMap");
+    char *found = 0;
+    if (JS_IsFunction(c, fn)) {
+        JSValue argument = JS_NewString(c, name);
+        JSValue result = JS_Call(c, fn, JS_UNDEFINED, 1, &argument);
+        if (JS_IsString(result)) {
+            const char *text = JS_ToCString(c, result);
+            if (text) {
+                found = strdup(text);
+                JS_FreeCString(c, text);
+            }
+        } else if (JS_IsException(result)) {
+            JSValue error = JS_GetException(c);
+            JS_FreeValue(c, error);
+        }
+        JS_FreeValue(c, result);
+        JS_FreeValue(c, argument);
+    }
+    JS_FreeValue(c, fn);
+    return found;
+}
+
+static char *normalize_module(JSContext *c, const char *base, const char *name, void *opaque)
+{
+    (void)opaque;
+    char out[URL_MAX];
+    char *mapped = import_map_lookup(c, name);
+    if (mapped) {
+        resolve_into(base_url, mapped, out, sizeof(out));
+        free(mapped);
+    } else if (name[0] == '.' || name[0] == '/' || strstr(name, "://")) {
+        resolve_into(base && strstr(base, "://") ? base : base_url, name, out, sizeof(out));
+    } else {
+        JS_ThrowTypeError(c, "cannot resolve the module \"%s\" (bare names need an import map)", name);
+        return 0;
+    }
+    size_t length = strlen(out);
+    char *copy = js_malloc(c, length + 1);
+    if (copy)
+        memcpy(copy, out, length + 1);
+    return copy;
+}
+
+static JSModuleDef *load_module(JSContext *c, const char *name, void *opaque)
+{
+    (void)opaque;
+    if (modules_loaded >= MAX_MODULES || (loading && uptime_ms() - page_started > PAGE_BUDGET_MS)) {
+        JS_ThrowRangeError(c, "stopped loading modules, the page took too long");
+        return 0;
+    }
+    modules_loaded++;
+    struct http_result response;
+    memset(&response, 0, sizeof(response));
+    if (progress_hook) {
+        char message[URL_MAX + 32];
+        snprintf(message, sizeof(message), "Loading module %s", name);
+        progress_hook(message);
+    }
+    if ((strncmp(name, "http://", 7) && strncmp(name, "https://", 8)) || !quiet_fetch(name, 0, &response) ||
+        response.status < 200 || response.status >= 300) {
+        if (response.body)
+            http_result_free(&response);
+        JS_ThrowReferenceError(c, "could not load the module %s", name);
+        return 0;
+    }
+    js_engine_refresh_budget();
+    JSValue compiled = JS_Eval(c, response.body ? response.body : "", response.body_length, name,
+                               JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+    http_result_free(&response);
+    if (JS_IsException(compiled))
+        return 0;
+    JSModuleDef *module = JS_VALUE_GET_PTR(compiled);
+    JSValue meta = JS_GetImportMeta(c, module);
+    if (!JS_IsException(meta)) {
+        JS_SetPropertyStr(c, meta, "url", JS_NewString(c, name));
+        JS_SetPropertyStr(c, meta, "main", JS_FALSE);
+    }
+    JS_FreeValue(c, meta);
+    JS_FreeValue(c, compiled);
+    return module;
+}
+
 static void run_script(struct dom_node *script)
 {
     script->listen |= EXECUTED;
@@ -1039,7 +1147,10 @@ static void run_script(struct dom_node *script)
         bool ok = (!strncmp(url, "http://", 7) || !strncmp(url, "https://", 8)) && quiet_fetch(url, 0, &response) &&
                   response.status >= 200 && response.status < 300;
         if (ok) {
-            run_code(response.body ? response.body : "", response.body_length, url);
+            if (module_type(script))
+                run_module(response.body ? response.body : "", response.body_length, url, url);
+            else
+                run_code(response.body ? response.body : "", response.body_length, url);
             http_result_free(&response);
             running_script = 0;
             dispatch(script, "load");
@@ -1055,7 +1166,13 @@ static void run_script(struct dom_node *script)
         if (code) {
             char name[64];
             snprintf(name, sizeof(name), "inline script %d", scripts_run);
-            run_code(code, strlen(code), name);
+            if (module_type(script)) {
+                char module_name[URL_MAX + 32];
+                snprintf(module_name, sizeof(module_name), "%s#inline-module-%d", base_url, scripts_run);
+                run_module(code, strlen(code), module_name, base_url);
+            } else {
+                run_code(code, strlen(code), name);
+            }
             free(code);
         }
     }
@@ -1076,6 +1193,39 @@ static void run_pending_scripts(void)
         }
         run_script(script);
     }
+}
+
+static void find_import_map(struct dom_node *node, char **out)
+{
+    for (struct dom_node *child = node->first; child && !*out; child = child->next) {
+        if (child->type != DOM_ELEMENT)
+            continue;
+        const char *type = dom_get_attr(child, "type");
+        if (!strcmp(child->tag, "script") && type && !strcmp(type, "importmap")) {
+            *out = dom_text_content(child);
+            return;
+        }
+        find_import_map(child, out);
+    }
+}
+
+static void load_import_map(void)
+{
+    char *map = 0;
+    find_import_map(doc->root, &map);
+    if (!map)
+        return;
+    JSValue fn = JS_GetPropertyStr(ctx, flint_object, "setImportMap");
+    if (JS_IsFunction(ctx, fn)) {
+        JSValue argument = JS_NewString(ctx, map);
+        JSValue result = JS_Call(ctx, fn, JS_UNDEFINED, 1, &argument);
+        if (JS_IsException(result))
+            report_exception();
+        JS_FreeValue(ctx, result);
+        JS_FreeValue(ctx, argument);
+    }
+    JS_FreeValue(ctx, fn);
+    free(map);
 }
 
 static bool needs_scripting(const struct dom_node *node)
@@ -1153,6 +1303,7 @@ char *script_start(const char *html, const char *url, script_progress progress)
     log_lines = 0;
     scripts_run = 0;
     budget_spent = false;
+    modules_loaded = 0;
     page_started = uptime_ms();
     progress_hook = progress;
     doc = dom_parse(html);
@@ -1217,8 +1368,13 @@ char *script_start(const char *html, const char *url, script_progress progress)
     JS_FreeAtom(ctx, hidden);
     JS_FreeValue(ctx, global_again);
     js_engine_set_budget(4000);
+    JS_SetModuleLoaderFunc(rt, normalize_module, load_module, 0);
+    load_import_map();
     next_timer = 0;
     loading = true;
+    modules_allowed = false;
+    run_pending_scripts();
+    modules_allowed = true;
     run_pending_scripts();
     loading = false;
     write_after = 0;

@@ -104,6 +104,53 @@ int device_list(char (*names)[FLINT_DEVICE_NAME], int max)
     return (int)syscall2(SYS_DEVICES, names, max);
 }
 
+uint32_t getuid(void)
+{
+    return (uint32_t)syscall2(SYS_USER, USER_GET_UID, 0);
+}
+
+uint32_t geteuid(void)
+{
+    return (uint32_t)syscall2(SYS_USER, USER_GET_EUID, 0);
+}
+
+int seteuid(uint32_t uid)
+{
+    return (int)syscall2(SYS_USER, USER_SET_EUID, uid);
+}
+
+int setuid(uint32_t uid)
+{
+    return (int)syscall2(SYS_USER, USER_SET_UID, uid);
+}
+
+int chmod(const char *path, uint32_t mode)
+{
+    return (int)syscall2(SYS_CHMOD, path, mode);
+}
+
+int chown(const char *path, uint32_t owner)
+{
+    return (int)syscall2(SYS_CHOWN, path, owner);
+}
+
+int file_stat(const char *path, struct flint_stat *info)
+{
+    return (int)syscall2(SYS_STAT, path, info);
+}
+
+uint32_t become_system(void)
+{
+    uint32_t saved = geteuid();
+    seteuid(FLINT_ROOT);
+    return saved;
+}
+
+void return_from_system(uint32_t saved)
+{
+    seteuid(saved);
+}
+
 void kernel_panic(void)
 {
     syscall1(SYS_PANIC, 0);

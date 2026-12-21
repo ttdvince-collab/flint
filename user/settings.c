@@ -42,7 +42,12 @@ static void load_photo_choices(void)
     for (int pass = 0; pass < 2; pass++) {
         for (int i = 0; photo_count < PHOTO_CHOICES && readdir(i, name, sizeof(name)) >= 0; i++) {
             bool saved = !strncmp(name, "disk/", 5);
-            if (image_file(name) && saved == (pass == 0))
+            struct flint_stat info;
+            uint32_t me = geteuid();
+            bool readable = file_stat(name, &info) == 0 &&
+                            (me == FLINT_ROOT || (info.owner == me ? (info.mode & FLINT_OWNER_READ)
+                                                                   : (info.mode & FLINT_OTHER_READ)));
+            if (image_file(name) && readable && saved == (pass == 0))
                 str_copy(photo_paths[photo_count++], name, FLINT_NAME_MAX);
         }
     }
