@@ -40,7 +40,7 @@ BEARSSL_CFLAGS := -target x86_64-unknown-none-elf -std=gnu17 -O2 -w -ffreestandi
 COMMON_SOURCES := $(wildcard common/*.c)
 KERNEL_SOURCES := $(wildcard kernel/*.c)
 USER_LIB_SOURCES := user/lib.c user/libc.c user/math.c user/libm.c user/terminal.c user/shell.c user/ui.c
-WEB_SOURCES := user/network.c user/install.c user/jsengine.c user/dom.c user/script.c user/url.c user/http.c user/html.c user/css.c user/image.c user/accounts.c user/session.c \
+WEB_SOURCES := user/fallback.c user/network.c user/install.c user/jsengine.c user/dom.c user/script.c user/url.c user/http.c user/html.c user/css.c user/image.c user/accounts.c user/session.c \
 	user/settings.c user/wallpaper.c user/clock.c user/update.c user/store.c
 PROGRAMS := desktop fetch hello crash panic web browser edit view music js
 WEB_PROGRAMS := web browser desktop view js
@@ -51,7 +51,7 @@ KERNEL_OBJECTS := $(patsubst %.c,$(BUILD)/kernel/%.o,$(KERNEL_SOURCES) $(COMMON_
 	$(BUILD)/kernel/assets.o $(BUILD)/kernel/interrupts.o
 USER_LIB_OBJECTS := $(patsubst %.c,$(BUILD)/user/%.o,$(USER_LIB_SOURCES) $(COMMON_SOURCES)) $(BUILD)/user/assets.o \
 	$(BUILD)/user/ui_assets.o
-WEB_OBJECTS := $(patsubst %.c,$(BUILD)/user/%.o,$(WEB_SOURCES)) $(BUILD)/user/trust_anchors.o $(BUILD)/user/prelude.o \
+WEB_OBJECTS := $(patsubst %.c,$(BUILD)/user/%.o,$(WEB_SOURCES)) $(BUILD)/user/trust_anchors.o $(BUILD)/user/unifont.o $(BUILD)/user/prelude.o \
 	$(BUILD)/user/stb_image.o $(BUILD)/user/svg.o
 PROGRAM_BINARIES := $(addprefix $(BUILD)/rootfs/bin/,$(PROGRAMS))
 STORE_APPS := calc snake
@@ -157,6 +157,14 @@ $(BUILD)/user/assets.o: $(ASSETS_C)
 $(BUILD)/user/stb_image.o: user/stb_image.c user/stb.h stb/stb_image.h
 	mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -w -c $< -o $@
+
+$(BUILD)/unifont.c: tools/mkunifont.py
+	mkdir -p $(BUILD)
+	$(PYTHON) tools/mkunifont.py $@
+
+$(BUILD)/user/unifont.o: $(BUILD)/unifont.c
+	mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
 
 $(BUILD)/user/ui_assets.o: $(UI_ASSETS_C)
 	mkdir -p $(dir $@)

@@ -54,11 +54,16 @@ static const struct glyph *find_glyph(const struct typeface *face, uint32_t code
     return 0;
 }
 
+const struct glyph *(*ui_fallback)(const struct typeface *face, uint32_t code);
+const unsigned char *ui_fallback_alpha;
+
 const struct glyph *ui_glyph(const struct typeface *face, uint32_t code)
 {
     if (code < 0x20 || code == 0xa0)
         code = ' ';
     const struct glyph *glyph = find_glyph(face, code);
+    if (!glyph && ui_fallback && code >= 0x100)
+        glyph = ui_fallback(face, code);
     if (!glyph)
         glyph = find_glyph(face, 0xfffd);
     return glyph ? glyph : find_glyph(face, '?');
@@ -108,7 +113,8 @@ static void blend_pixel(struct surface *s, int x, int y, uint32_t color, int alp
 static void draw_glyph(struct surface *s, int x, int baseline, const struct glyph *glyph, const unsigned char *alpha,
                        uint32_t color)
 {
-    const unsigned char *mask = alpha + glyph->offset;
+    const unsigned char *mask =
+        glyph->offset & 0x80000000u ? ui_fallback_alpha + (glyph->offset & 0x7fffffffu) : alpha + glyph->offset;
     int left = x + glyph->left;
     int top = baseline + glyph->top;
     for (int row = 0; row < glyph->height; row++) {

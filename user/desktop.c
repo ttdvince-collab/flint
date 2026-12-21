@@ -1580,6 +1580,7 @@ int main(void)
         puts("desktop: out of memory");
         return 1;
     }
+    fallback_install();
     wallpaper_init();
     session_init();
     shell_set_user_names(session_user_name);

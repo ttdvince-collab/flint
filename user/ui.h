@@ -2,6 +2,7 @@
 
 #include "flint.h"
 
+struct typeface;
 struct glyph {
     uint32_t code;
     int16_t left;
@@ -71,3 +72,7 @@ void ui_field_draw(struct surface *s, int x, int y, int w, const struct ui_field
                    bool focused);
 bool ui_field_key(struct ui_field *field, int key);
 void ui_button(struct surface *s, int x, int y, int w, const char *label, bool primary);
+
+extern const struct glyph *(*ui_fallback)(const struct typeface *face, uint32_t code);
+extern const unsigned char *ui_fallback_alpha;
+void fallback_install(void);

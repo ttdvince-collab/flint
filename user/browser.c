@@ -1485,6 +1485,7 @@ int main(int argc, char **argv)
     page_width = width - CONTENT_MARGIN * 2 - 12;
     page_left = CONTENT_MARGIN;
     http_set_idle(while_waiting, 0);
+    fallback_install();
     str_copy(tabs[0].url, HOME_URL, sizeof(tabs[0].url));
     load(HOME_URL, 0);
     if (argc > 1)
