@@ -24,7 +24,7 @@ __attribute__((used, section(".limine_requests"))) static volatile struct limine
 __attribute__((used, section(".limine_requests_end"))) static volatile LIMINE_REQUESTS_END_MARKER;
 
 #define SPLASH_BACKGROUND 0xffffff
-#define HEAP_BYTES (64 * 1024 * 1024)
+#define HEAP_BYTES (112 * 1024 * 1024)
 
 static int draw_splash(void)
 {

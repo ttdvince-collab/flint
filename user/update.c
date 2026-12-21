@@ -176,7 +176,7 @@ int update_install(char *status, size_t size, bool force)
         return 0;
     }
     const struct release *release = &releases[selected];
-    if (!force && release->minimum_mb && memory_mb() < release->minimum_mb) {
+    if (!force && release->minimum_mb && memory_mb() + 64 < release->minimum_mb) {
         format(status, size, "flint %s needs %d MB of memory, this device has %d MB. It may lag.", bare(release->tag),
                release->minimum_mb, memory_mb());
         return -1;

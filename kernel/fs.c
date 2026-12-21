@@ -110,6 +110,8 @@ static bool reserve(struct file_node *node, size_t capacity)
     size_t grown = node->capacity ? node->capacity * 2 : 256;
     while (grown < capacity)
         grown *= 2;
+    if (capacity > (1u << 20))
+        grown = (capacity + capacity / 16 + 4095) & ~(size_t)4095;
     uint8_t *data = kmalloc(grown);
     if (!data)
         return false;
