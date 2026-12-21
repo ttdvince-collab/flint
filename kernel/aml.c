@@ -301,23 +301,6 @@ static void set_node(struct node *n, struct obj *value)
     n->value = value;
 }
 
-static struct node *find(const char *path_text)
-{
-    struct node *n = &root_node;
-    const char *c = path_text;
-    if (*c == '\\')
-        c++;
-    while (*c && n) {
-        char seg[4] = { '_', '_', '_', '_' };
-        for (int i = 0; i < 4 && *c && *c != '.'; i++)
-            seg[i] = *c++;
-        if (*c == '.')
-            c++;
-        n = child_named(n, seg);
-    }
-    return n;
-}
-
 static void stall(uint64_t us)
 {
     for (uint64_t i = 0; i < us; i++)
@@ -2032,23 +2015,6 @@ static void scan_devices(struct node *n, int depth)
     }
 }
 
-static void run_init(struct node *n, int depth)
-{
-    if (depth > 12)
-        return;
-    for (struct node *c = n->child; c; c = c->next) {
-        if (c->value && c->value->type == T_DEVICE) {
-            uint64_t s = device_status(c);
-            if (!(s & 1) && !(s & 8))
-                continue;
-            struct node *init = child_named(c, "_INI");
-            if (init && (s & 1))
-                obj_drop(run(init, 0, 0));
-        }
-        run_init(c, depth + 1);
-    }
-}
-
 static void ec_ports_from_crs(void)
 {
     struct obj *crs = evaluate(ec_node, "_CRS");
@@ -2202,12 +2168,6 @@ void aml_init(const uint8_t *dsdt, const uint8_t *const *ssdts, int ssdt_count, 
             obj_drop(args[1]);
         }
     }
-    struct node *sb = find("\\_SB_");
-    struct node *sb_init = sb ? child_named(sb, "_INI") : 0;
-    if (sb_init)
-        obj_drop(run(sb_init, 0, 0));
-    if (sb)
-        run_init(sb, 0);
     aml_ready = true;
     read_lid();
     read_battery();
