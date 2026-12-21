@@ -40,6 +40,7 @@ void sysinfo(struct flint_sysinfo *info);
 int device_list(char (*names)[FLINT_DEVICE_NAME], int max);
 void power(enum flint_power action);
 long audio_write(const void *data, size_t length);
+void kernel_panic(void);
 long audio_pending(void);
 void audio_stop(void);
 void cpu_name(char *name, size_t size);

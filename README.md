@@ -41,7 +41,7 @@ into bitmaps at build time.
 | Desktop | userspace compositor with anti-aliased Inter and JetBrains Mono text, rounded windows with soft shadows, close, minimize and zoom buttons, a translucent menu bar with the date, network address and an account menu, a magnifying dock with macOS-style icons drawn in Photopea and launch bounce, wobbly windows that bend while you drag them, a terminal with ANSI colors and UTF-8, Files (with Home, Applications, System and Disk places), Notes (a text editor), Preview (an image viewer), Settings and About. Nothing opens by itself at startup, and moving the mouse only redraws the cursor |
 | Accounts | first-run setup and a login screen, passwords stored as salted SHA-256 (2000 rounds), several accounts, account photos from any picture in your files, renaming, changing passwords, lock screen and log out |
 | Settings | General (time zone, software update, factory reset), account, users and wallpaper pages; the wallpaper and the account photo can be any picture in your files, including pictures saved from the browser |
-| Programs | `browser` (a windowed web browser), `web` (fetch a page into the terminal), `fetch` (system info next to an ASCII flint logo), `hello`, `crash` |
+| Programs | `browser` (a windowed web browser), `web` (fetch a page into the terminal), `fetch` (system info next to an ASCII flint logo), `hello`, `crash`, `panic` (stops the kernel on purpose to show the panic screen) |
 
 ## Building
 
@@ -103,6 +103,7 @@ ps                   list processes
 open readme.txt      open a file in Notes, a picture in Preview, or run a program
 hello                run a background program that prints every half second
 crash                run a program that faults, to see the kernel survive it
+panic                stop the kernel on purpose and show the panic screen
 ```
 
 On first boot flint asks you to create an account. With a FLINT disk the account is saved and

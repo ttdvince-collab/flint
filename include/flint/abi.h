@@ -44,6 +44,7 @@ enum flint_syscall {
     SYS_DEVICES,
     SYS_POWER,
     SYS_AUDIO,
+    SYS_PANIC,
     SYS_COUNT
 };
 

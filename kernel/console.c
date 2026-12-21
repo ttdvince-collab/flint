@@ -141,6 +141,7 @@ static const struct {
     { "machine check", "the processor or memory reported a hardware fault." },
     { "stack fault", "the kernel ran out of stack space." },
     { "out of memory", "flint ran out of memory." },
+    { "panic command", "someone typed panic in the terminal, so flint stopped on purpose." },
 };
 
 static const char *panic_meaning(const char *message)

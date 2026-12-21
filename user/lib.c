@@ -104,6 +104,11 @@ int device_list(char (*names)[FLINT_DEVICE_NAME], int max)
     return (int)syscall2(SYS_DEVICES, names, max);
 }
 
+void kernel_panic(void)
+{
+    syscall1(SYS_PANIC, 0);
+}
+
 long audio_write(const void *data, size_t length)
 {
     return syscall3(SYS_AUDIO, AUDIO_WRITE, data, length);

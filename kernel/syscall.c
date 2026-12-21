@@ -433,6 +433,8 @@ static int64_t invoke(struct interrupt_frame *f)
         return sys_power((int)f->rdi);
     case SYS_AUDIO:
         return sys_audio((int)f->rdi, f->rsi, f->rdx);
+    case SYS_PANIC:
+        panic("panic command run from the terminal");
     default:
         return -1;
     }

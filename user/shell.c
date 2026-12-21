@@ -10,7 +10,7 @@ static void command_help(int argc, char **argv)
     (void)argc;
     (void)argv;
     puts("commands: help ls cat open write cp rm ps run net lsdev echo uptime clear reboot shutdown");
-    puts("programs: fetch web browser hello crash");
+    puts("programs: fetch web browser hello crash panic");
     puts("any program in bin/ can be started by name, for example: web example.com");
 }
 

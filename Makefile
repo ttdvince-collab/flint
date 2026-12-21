@@ -34,7 +34,7 @@ KERNEL_SOURCES := $(wildcard kernel/*.c)
 USER_LIB_SOURCES := user/lib.c user/libc.c user/math.c user/terminal.c user/shell.c user/ui.c
 WEB_SOURCES := user/url.c user/http.c user/html.c user/css.c user/image.c user/accounts.c user/session.c \
 	user/settings.c user/wallpaper.c user/clock.c user/update.c user/store.c
-PROGRAMS := desktop fetch hello crash web browser edit view music
+PROGRAMS := desktop fetch hello crash panic web browser edit view music
 WEB_PROGRAMS := web browser desktop view
 
 ASSETS_C := $(BUILD)/assets.c
