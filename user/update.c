@@ -196,6 +196,8 @@ int update_install(char *status, size_t size, bool force)
         }
         return 0;
     }
+    str_copy(status, "Saving to the disk, this can take a few minutes...", size);
+    desktop_present_now();
     uint32_t saved = become_system();
     int fd = open(UPDATE_PATH, FLINT_O_CREATE);
     bool ok = fd >= 0 && write(fd, result.body, result.body_length) == (long)result.body_length;

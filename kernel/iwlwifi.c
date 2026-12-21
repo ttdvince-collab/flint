@@ -110,8 +110,8 @@ static const struct chip chips[] = {
     { 0x54f0, FAMILY_GEN3, "Intel Wi-Fi 6E AX211", "system/firmware/iwlwifi-so-a0-gf-a0-89.ucode", 0, false, false },
     { 0x7a70, FAMILY_GEN3, "Intel Wi-Fi 6E AX211", "system/firmware/iwlwifi-so-a0-gf-a0-89.ucode", 0, false, false },
     { 0x7af0, FAMILY_GEN3, "Intel Wi-Fi 6E AX211", "system/firmware/iwlwifi-so-a0-gf-a0-89.ucode", 0, false, false },
-    { 0x7e40, FAMILY_GEN3, "Intel Wi-Fi 6E AX211", "system/firmware/iwlwifi-so-a0-gf-a0-89.ucode", 0, false, false },
-    { 0x2723, FAMILY_GEN2, "Intel Wi-Fi 6 AX200", 0, 0, false, false },
+    { 0x7e40, FAMILY_OLD, "Intel Wi-Fi 6E AX211 (Meteor Lake)", 0, 0, false, false },
+    { 0x2723, FAMILY_GEN2, "Intel Wi-Fi 6 AX200", "system/firmware/iwlwifi-cc-a0-77.ucode", 0, false, false },
     { 0x02f0, FAMILY_GEN2, "Intel Wi-Fi 6 AX201", 0, 0, false, false },
     { 0x06f0, FAMILY_GEN2, "Intel Wi-Fi 6 AX201", 0, 0, false, false },
     { 0x34f0, FAMILY_GEN2, "Intel Wi-Fi 6 AX201", 0, 0, false, false },
@@ -235,7 +235,6 @@ static struct dma rx_free_ring;
 static struct dma rx_used_ring;
 static struct dma rx_status;
 static struct dma rx_buffers[RX_BUFFERS];
-static struct dma cmd_queue;
 static struct dma scratch;
 static struct dma prph_info;
 static struct dma context;
@@ -314,7 +313,8 @@ static bool read_prph(uint32_t address, uint32_t *value)
         release_access();
         return false;
     }
-    write32(HBUS_TARG_PRPH_RADDR, (address & 0x000fffff) | (3u << 24));
+    uint32_t mask = chip && chip->family == FAMILY_GEN3 ? 0x00ffffff : 0x000fffff;
+    write32(HBUS_TARG_PRPH_RADDR, (address & mask) | (3u << 24));
     *value = read32(HBUS_TARG_PRPH_RDAT);
     release_access();
     return true;
@@ -480,21 +480,6 @@ static bool power_up(void)
     return true;
 }
 
-static bool build_rings(void)
-{
-    if (!dma_alloc(&rx_free_ring, RX_BUFFERS * sizeof(struct rx_free_desc)) ||
-        !dma_alloc(&rx_used_ring, RX_BUFFERS * sizeof(struct rx_used_desc)) || !dma_alloc(&rx_status, PAGE_SIZE) ||
-        !dma_alloc(&cmd_queue, CMD_QUEUE_SIZE * TFD_SIZE))
-        return false;
-    struct rx_free_desc *free_ring = rx_free_ring.virt;
-    for (int i = 0; i < RX_BUFFERS; i++) {
-        if (!dma_alloc(&rx_buffers[i], PAGE_SIZE))
-            return false;
-        free_ring[i].rbid = (uint16_t)(i + 1);
-        free_ring[i].address = rx_buffers[i].phys;
-    }
-    return true;
-}
 
 static int log2_of(int value)
 {
@@ -504,152 +489,8 @@ static int log2_of(int value)
     return result;
 }
 
-static bool build_context(void)
-{
-    if (!dma_alloc(&scratch, sizeof(struct prph_scratch)) || !dma_alloc(&prph_info, PAGE_SIZE) ||
-        !dma_alloc(&context, sizeof(struct context_info)) || !dma_alloc(&iml_copy, iml_length))
-        return false;
-    struct prph_scratch *s = scratch.virt;
-    s->mac_id = (uint16_t)hw_rev;
-    s->version = 0;
-    s->size = (uint16_t)(sizeof(struct prph_scratch) / 4);
-    s->control_flags = SCRATCH_RB_SIZE_4K | SCRATCH_MTR_MODE | SCRATCH_MTR_FORMAT_256B;
-    s->free_rbd_addr = rx_free_ring.phys;
-    int lmac = count_sections(0);
-    int umac = count_sections(lmac + 1);
-    int paging = count_sections(lmac + umac + 2);
-    if (lmac > DRAM_ENTRIES || umac > DRAM_ENTRIES || paging > DRAM_ENTRIES)
-        return false;
-    for (int i = 0; i < lmac; i++)
-        if (!place_section(&sections[i], &s->lmac_img[i]))
-            return false;
-    for (int i = 0; i < umac; i++)
-        if (!place_section(&sections[lmac + 1 + i], &s->umac_img[i]))
-            return false;
-    for (int i = 0; i < paging; i++)
-        if (!place_section(&sections[lmac + umac + 2 + i], &s->virtual_img[i]))
-            return false;
-    kprintf("wifi: firmware has %d lmac, %d umac and %d paging sections\n", lmac, umac, paging);
-    struct context_info *c = context.virt;
-    c->prph_info_base = prph_info.phys;
-    c->prph_scratch_base = scratch.phys;
-    c->prph_scratch_size = sizeof(struct prph_scratch);
-    c->cr_head_idx_base = rx_status.phys;
-    c->tr_tail_idx_base = prph_info.phys + PAGE_SIZE / 2;
-    c->cr_tail_idx_base = prph_info.phys + 3 * PAGE_SIZE / 4;
-    c->mtr_base = cmd_queue.phys;
-    c->mcr_base = rx_used_ring.phys;
-    c->mtr_size = (uint16_t)(log2_of(CMD_QUEUE_SIZE) - 3);
-    c->mcr_size = (uint16_t)log2_of(RX_BUFFERS);
-    memcpy(iml_copy.virt, iml, iml_length);
-    return true;
-}
 
-static bool wait_for_alive_packet(char *version, size_t size)
-{
-    volatile uint16_t *closed = rx_status.virt;
-    for (int waited = 0; waited < 2000000; waited += 100) {
-        int count = *closed & 0xfff;
-        while (rx_read != count) {
-            struct rx_used_desc *used = (struct rx_used_desc *)rx_used_ring.virt + (rx_read & (RX_BUFFERS - 1));
-            int rbid = used->rbid;
-            rx_read = (rx_read + 1) & 0xfff;
-            if (rbid < 1 || rbid > RX_BUFFERS)
-                continue;
-            const uint8_t *packet = rx_buffers[rbid - 1].virt;
-            uint8_t command = packet[4];
-            uint8_t group = packet[5];
-            kprintf("wifi: firmware sent packet %x in group %x\n", command, group);
-            if (command == 1 && group == 0) {
-                uint16_t status = (uint16_t)(packet[8] | packet[9] << 8);
-                uint32_t major = le32(packet + 12);
-                uint32_t minor = le32(packet + 16);
-                format(version, size, "%u.%x", major, minor);
-                return status == 0xcafe;
-            }
-        }
-        delay_us(100);
-    }
-    return false;
-}
 
-static void boot_gen3(const struct pci_device *dev)
-{
-    struct file_node *file = fs_find(chip->firmware);
-    if (!file) {
-        wifi_set_state(WIFI_FAILED, "%s found, but its firmware file is missing", chip->name);
-        return;
-    }
-    char version[64];
-    if (!parse_firmware(file->data, file->size, version, sizeof(version), TLV_SEC_RT, true)) {
-        wifi_set_state(WIFI_FAILED, "%s found, but its firmware file could not be read", chip->name);
-        return;
-    }
-    kprintf("wifi: firmware %s, %d sections, iml %u bytes\n", version, section_count, iml_length);
-    pci_write(dev, 0x04, pci_read(dev, 0x04) | 0x6);
-    regs = pci_map_bar(dev, 0, 0x2000);
-    if (!regs) {
-        wifi_set_state(WIFI_FAILED, "%s found, but its registers could not be mapped", chip->name);
-        return;
-    }
-    hw_rev = read32(CSR_HW_REV);
-    kprintf("wifi: hardware revision %x\n", hw_rev);
-    if (!prepare_card()) {
-        wifi_set_state(WIFI_FAILED, "%s did not become ready (step 1 of 5)", chip->name);
-        return;
-    }
-    set_bits(0x020, 0x80);
-    delay_us(6000);
-    if (!prepare_card()) {
-        wifi_set_state(WIFI_FAILED, "%s did not come back after a reset (step 1 of 5)", chip->name);
-        return;
-    }
-    write32(CSR_INT_MASK, 0);
-    write32(CSR_INT, 0xffffffff);
-    write32(CSR_FH_INT_STATUS, 0xffffffff);
-    write32(CSR_UCODE_DRV_GP1_CLR, 0x2);
-    write32(CSR_UCODE_DRV_GP1_CLR, 0x4);
-    if (!(read32(CSR_GP_CNTRL) & GP_HW_RF_KILL_SW)) {
-        wifi_set_state(WIFI_FAILED, "%s is switched off by the airplane mode switch", chip->name);
-        return;
-    }
-    if (!power_up()) {
-        wifi_set_state(WIFI_FAILED, "%s did not power up (step 2 of 5)", chip->name);
-        return;
-    }
-    if (!build_rings() || !build_context()) {
-        wifi_set_state(WIFI_FAILED, "%s: not enough memory for the firmware (step 3 of 5)", chip->name);
-        return;
-    }
-    set_bits(CSR_MAC_SHADOW_REG_CTRL, 0x800fffff);
-    write64(CSR_CTXT_INFO_ADDR, context.phys);
-    write64(CSR_IML_DATA_ADDR, iml_copy.phys);
-    write32(CSR_IML_SIZE_ADDR, iml_length);
-    set_bits(CSR_CTXT_INFO_BOOT_CTRL, AUTO_FUNC_BOOT_ENA);
-    if (!write_prph(UREG_CPU_INIT_RUN + UMAC_PRPH_OFFSET, 1)) {
-        wifi_set_state(WIFI_FAILED, "%s did not accept the firmware start (step 4 of 5)", chip->name);
-        return;
-    }
-    uint32_t cause = 0;
-    for (int waited = 0; waited < 2000000 && !(cause & (INT_ALIVE | INT_SW_ERR | INT_HW_ERR)); waited += 100) {
-        cause = read32(CSR_INT);
-        delay_us(100);
-    }
-    write32(CSR_INT, cause);
-    if (!(cause & INT_ALIVE)) {
-        wifi_set_state(WIFI_FAILED, "%s firmware did not start (step 4 of 5, cause %x, iml %x)", chip->name, cause,
-                       read32(CSR_IML_RESP_ADDR));
-        return;
-    }
-    write32(RFH_Q0_FRBDCB_WIDX_TRG, (RX_BUFFERS - 1) & ~7u);
-    char running[32];
-    if (!wait_for_alive_packet(running, sizeof(running))) {
-        wifi_set_state(WIFI_FAILED, "%s firmware started but did not report in (step 5 of 5)", chip->name);
-        return;
-    }
-    wifi_set_state(WIFI_STARTING, "%s firmware %s is running. Scanning for networks comes in the next update.",
-                   chip->name, running);
-}
 
 static struct dma chunk_buffer;
 static struct dma legacy_rbd;
@@ -955,6 +796,26 @@ static uint8_t addba_request[9];
 static volatile bool addba_pending;
 static uint16_t qos_sequence;
 static volatile bool iwl_busy;
+static bool mld_mode;
+static bool mld_gen3;
+static uint8_t cmd_version;
+static int mld_send_command(uint8_t group, uint8_t command, const void *payload, size_t length, void *response,
+                            size_t max, int timeout_ms);
+static void mld_rx_poll(void);
+static void mld_group_packet(uint8_t group, uint8_t command, const uint8_t *payload, size_t length);
+static void mld_tx_response(const uint8_t *payload, size_t length);
+static int mld_tx(int slot, const uint8_t *header, size_t header_length, const uint8_t *body, size_t body_length,
+                  bool encrypt);
+static int mld_mac_context(bool with_bssid, bool associated);
+static int mld_station(bool modify, uint16_t aid);
+static bool mld_queues(void);
+static void mld_rate_table(void);
+static void mld_protect(void);
+static void mld_teardown(void);
+static void mld_finish_association(void);
+static int mld_key(uint16_t flags, const uint8_t *key);
+static bool mld_phy_link(void);
+static size_t mld_scan_request(uint8_t *r);
 
 static uint16_t ie_le16(const uint8_t *p)
 {
@@ -1156,24 +1017,35 @@ static void handle_tx_response(const uint8_t *payload, size_t length, uint16_t s
 }
 
 static void handle_mpdu_mq(const uint8_t *payload, size_t length);
+static uint32_t alive_sku[3];
 
 static void handle_packet(const uint8_t *packet, size_t payload_length)
 {
     uint8_t command = packet[4];
     uint16_t sequence = le16(packet + 6);
     const uint8_t *payload = packet + 8;
-    if (!(sequence & 0x8000) && ((sequence >> 8) & 0x1f) == 0 && wait_index == (sequence & 0xff)) {
+    if (!(sequence & 0x8000) && ((sequence >> 8) & 0x1f) == 0 && wait_index == (sequence & 0xff) &&
+        !(mld_mode && (command == 0xc1 || command == 0x1c))) {
         size_t take = payload_length < response_max ? payload_length : response_max;
         if (response_buffer && take)
             memcpy(response_buffer, payload, take);
         response_length = payload_length;
         response_ready = true;
     }
+    if (mld_mode && packet[5] != 0) {
+        mld_group_packet(packet[5], command, payload, payload_length);
+        return;
+    }
     switch (command) {
     case 0x01:
         alive_seen = true;
         alive_status = payload_length >= 2 ? le16(payload) : 0;
-        if (payload_length >= 68) {
+        if (mld_mode && payload_length >= 0x80) {
+            lmac_error_table = le32(payload + 0x14);
+            umac_error_table = le32(payload + 0x6c) & ~0xc0000000u;
+            for (int i = 0; i < 3; i++)
+                alive_sku[i] = le32(payload + 0x74 + 4 * i);
+        } else if (payload_length >= 68) {
             lmac_error_table = le32(payload + 20);
             umac_error_table = le32(payload + 0x3c);
         }
@@ -1196,13 +1068,16 @@ static void handle_packet(const uint8_t *packet, size_t payload_length)
         }
         break;
     case 0xc1:
-        if (chip->family == FAMILY_9000)
+        if (chip->family == FAMILY_9000 || mld_mode)
             handle_mpdu_mq(payload, payload_length);
         else
             handle_mpdu(payload, payload_length);
         break;
     case 0x1c:
-        handle_tx_response(payload, payload_length, sequence);
+        if (mld_mode)
+            mld_tx_response(payload, payload_length);
+        else
+            handle_tx_response(payload, payload_length, sequence);
         break;
     case 0x29:
         if (!(sequence & 0x8000) && payload_length >= 12)
@@ -1237,18 +1112,23 @@ static uint8_t mq_frame[4200];
 
 static void handle_mpdu(const uint8_t *payload, size_t length);
 
+static size_t desc_size = 0x30;
+static size_t desc_energy = 0x20;
+static size_t desc_channel = 0x22;
+static size_t desc_gp2 = 0x24;
+
 static void handle_mpdu_mq(const uint8_t *payload, size_t length)
 {
-    if (length < 0x30)
+    if (length < desc_size)
         return;
     size_t mpdu = le16(payload);
     uint8_t flags1 = payload[2];
     uint8_t flags2 = payload[3];
     uint32_t status = le32(payload + 0x0c);
     size_t header = (size_t)(flags2 & 0x1f) * 2;
-    if (0x30 + mpdu > length || mpdu < 24 || mpdu + 8 > sizeof(mq_frame))
+    if (desc_size + mpdu > length || mpdu < 24 || mpdu + 8 > sizeof(mq_frame))
         return;
-    const uint8_t *frame = payload + 0x30;
+    const uint8_t *frame = payload + desc_size;
     size_t mic = (size_t)((flags1 >> 4) & 15) << 1;
     size_t total = mpdu;
     uint16_t control = le16(frame);
@@ -1268,7 +1148,7 @@ static void handle_mpdu_mq(const uint8_t *payload, size_t length)
         total -= mic;
     if ((flags2 & 0x40) && (control & 0x0080) && header >= 26) {
         out[24] &= 0x7f;
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < 3 && chip->family == FAMILY_9000; i++) {
             uint8_t t = out[16 + i];
             out[16 + i] = out[21 - i];
             out[21 - i] = t;
@@ -1282,9 +1162,9 @@ static void handle_mpdu_mq(const uint8_t *payload, size_t length)
         memset(out + total - 8, 0, 8);
     put32(out + total, status);
     memset(rx_phy, 0, sizeof(rx_phy));
-    put32(rx_phy + 4, le32(payload + 0x24));
-    put16(rx_phy + 0x16, payload[0x22]);
-    put32(rx_phy + 0x1c, (uint32_t)payload[0x20] | (uint32_t)payload[0x21] << 8);
+    put32(rx_phy + 4, le32(payload + desc_gp2));
+    put16(rx_phy + 0x16, payload[desc_channel]);
+    put32(rx_phy + 0x1c, (uint32_t)payload[desc_energy] | (uint32_t)payload[desc_energy + 1] << 8);
     rx_phy_valid = true;
     handle_mpdu(mq_frame, 4 + total + 4);
 }
@@ -1361,6 +1241,10 @@ static bool setup_rx_mq(void)
 
 static void rx_poll(void)
 {
+    if (mld_mode) {
+        mld_rx_poll();
+        return;
+    }
     if (chip->family == FAMILY_9000) {
         rx_poll_mq();
         return;
@@ -1400,6 +1284,8 @@ static void set_tb(uint8_t *tfd, int index, uint64_t address, uint32_t length)
 static int send_command(uint8_t group, uint8_t command, const void *payload, size_t length, void *response,
                         size_t max, int timeout_ms)
 {
+    if (mld_mode)
+        return mld_send_command(group, command, payload, length, response, max, timeout_ms);
     size_t header = group ? 8 : 4;
     if (header + length > CMD_SLOT_BYTES)
         return -1;
@@ -2191,6 +2077,25 @@ int iwl8000_scan(void)
     static uint8_t request[0x700];
     size_t size = 0;
     bool umac = fw_capable(2);
+    if (mld_mode) {
+        static uint8_t big[0x800];
+        size = mld_scan_request(big);
+        scan_done = false;
+        scanning = true;
+        rx_phy_valid = false;
+        last_error[0] = 0;
+        iwl_busy = true;
+        int sent = send_command(1, 0x0d, big, size, 0, 0, 1000);
+        iwl_busy = false;
+        if (sent < 0) {
+            scanning = false;
+            wifi_set_state(WIFI_READY, "%s could not start a scan%s%s", chip->name, last_error[0] ? ": " : "",
+                           last_error);
+            return -1;
+        }
+        wifi_set_state(WIFI_SCANNING, "Scanning for networks...");
+        return 0;
+    }
     if (umac)
         scan_umac(request, &size);
     else
@@ -2334,6 +2239,8 @@ static void ack_rates(uint32_t *cck_bits, uint32_t *ofdm_bits)
 
 static int send_mac_context(bool with_bssid, bool associated)
 {
+    if (mld_mode)
+        return mld_mac_context(with_bssid, associated);
     uint8_t context[148];
     memset(context, 0, sizeof(context));
     put32(context + 4, 2);
@@ -2397,6 +2304,11 @@ static int send_mac_context(bool with_bssid, bool associated)
 
 static int send_station(bool modify, uint8_t modify_mask, uint32_t queues, uint16_t aid)
 {
+    if (mld_mode) {
+        (void)modify_mask;
+        (void)queues;
+        return mld_station(modify, aid);
+    }
     uint8_t station[48];
     memset(station, 0, sizeof(station));
     station[0] = modify ? 1 : 0;
@@ -2442,6 +2354,11 @@ static void reset_tx_queue(int queue)
 
 static bool enable_queue(int queue, uint8_t tid, uint8_t fifo)
 {
+    if (mld_mode) {
+        (void)tid;
+        (void)fifo;
+        return queue == DATA_QUEUE ? mld_queues() : true;
+    }
     reset_tx_queue(queue);
     write_direct(0x460, (uint32_t)queue << 8);
     uint8_t config[12] = { 0, 0, tid, (uint8_t)queue, 1, 0, fifo, 64, 0, 0, 0, 0 };
@@ -2450,6 +2367,10 @@ static bool enable_queue(int queue, uint8_t tid, uint8_t fifo)
 
 static void send_rate_table(void)
 {
+    if (mld_mode) {
+        mld_rate_table();
+        return;
+    }
     static const int low_band[16] = { 108, 96, 72, 48, 36, 24, 22, 22, 11, 11, 4, 4, 2, 2, 2, 2 };
     static const int upper_band[16] = { 108, 96, 72, 48, 36, 24, 18, 18, 12, 12, 12, 12, 12, 12, 12, 12 };
     uint8_t table[88];
@@ -2482,6 +2403,13 @@ static int tx_frame_header(int queue, const uint8_t *header, size_t header_lengt
                            size_t body_length, uint32_t flags, uint32_t rate, uint8_t tid, uint16_t pm_timeout,
                            bool encrypt)
 {
+    if (mld_mode) {
+        (void)flags;
+        (void)rate;
+        (void)tid;
+        (void)pm_timeout;
+        return mld_tx(queue == DATA_QUEUE ? 0 : 1, header, header_length, body, body_length, encrypt);
+    }
     int slot_queue = queue - DATA_QUEUE;
     int index = tx_write_index[slot_queue];
     if (((index - tx_read_index[slot_queue]) & 0xff) >= TX_SLOTS - 4)
@@ -2611,6 +2539,11 @@ static struct nic wifi_nic = { "Wi-Fi", wifi_nic_send, wifi_nic_receive };
 
 static int install_key(uint8_t offset, uint16_t flags, const uint8_t *key, const uint8_t *rsc)
 {
+    if (mld_mode) {
+        (void)offset;
+        (void)rsc;
+        return mld_key(flags, key);
+    }
     uint8_t command[64];
     memset(command, 0, sizeof(command));
     command[0] = 0;
@@ -2675,6 +2608,10 @@ static void send_time_quota(bool active)
 
 static void protect_session(void)
 {
+    if (mld_mode) {
+        mld_protect();
+        return;
+    }
     uint8_t event[36];
     memset(event, 0, sizeof(event));
     put32(event + 4, 1);
@@ -2696,7 +2633,11 @@ static void teardown_link(void)
         net_detach();
         net_attached = false;
     }
-    if (station_added) {
+    if (station_added && mld_mode) {
+        mld_teardown();
+        station_added = false;
+        phy_added = false;
+    } else if (station_added) {
         send_time_quota(false);
         uint8_t disable[12] = { 0, 0, 0, DATA_QUEUE, 0, 0, 1, 64, 0, 0, 0, 0 };
         send_command(0, 0x1d, disable, sizeof(disable), 0, 0, 500);
@@ -2780,6 +2721,10 @@ static void start_assoc(void)
 
 static void finish_association(void)
 {
+    if (mld_mode) {
+        mld_finish_association();
+        return;
+    }
     send_mac_context(true, true);
     send_station(true, 0, 0x30, assoc_id);
     send_rate_table();
@@ -2970,42 +2915,51 @@ int iwl8000_connect(const char *ssid, const char *password)
     joined = *best;
     str_copy(link_password, password, sizeof(link_password));
     wifi_set_state(WIFI_CONNECTING, "Connecting to %s on channel %d...", joined.ssid, joined.channel);
-    uint8_t phy[40];
-    memset(phy, 0, sizeof(phy));
-    put32(phy + 4, phy_added ? 2 : 1);
-    uint32_t rxchain = rx_mask() << 1 | 1u << 10 | 1u << 12;
-    size_t phy_size = 36;
-    if (chip->family == FAMILY_9000) {
-        put32(phy + 0x10, (uint32_t)joined.channel);
-        phy[0x14] = high_band() ? 0 : 1;
-        put32(phy + 0x18, tx_mask());
-        put32(phy + 0x1c, rxchain);
-        phy_size = 40;
-    } else {
-        phy[0x10] = high_band() ? 0 : 1;
-        phy[0x11] = (uint8_t)joined.channel;
-        put32(phy + 0x14, tx_mask());
-        put32(phy + 0x18, rxchain);
-    }
-    last_error[0] = 0;
-    if (send_command(0, 0x08, phy, phy_size, 0, 0, 500) < 0) {
-        iwl_busy = false;
-        wifi_set_state(WIFI_READY, "Could not tune the radio %s", last_error);
-        return -1;
-    }
-    if (!phy_added) {
-        uint8_t binding[24];
-        memset(binding, 0, sizeof(binding));
-        put32(binding + 4, 1);
-        put32(binding + 0x0c, 0xffffffff);
-        put32(binding + 0x10, 0xffffffff);
-        uint8_t reply[4] = { 1, 0, 0, 0 };
-        if (send_command(0, 0x2b, binding, sizeof(binding), reply, sizeof(reply), 500) < 0 || le32(reply) != 0) {
+    if (mld_mode) {
+        if (!mld_phy_link()) {
             iwl_busy = false;
-            wifi_set_state(WIFI_READY, "Could not bind the radio (%x) %s", le32(reply), last_error);
+            wifi_set_state(WIFI_READY, "Could not tune the radio %s", last_error);
             return -1;
         }
         phy_added = true;
+    } else {
+        uint8_t phy[40];
+        memset(phy, 0, sizeof(phy));
+        put32(phy + 4, phy_added ? 2 : 1);
+        uint32_t rxchain = rx_mask() << 1 | 1u << 10 | 1u << 12;
+        size_t phy_size = 36;
+        if (chip->family == FAMILY_9000) {
+            put32(phy + 0x10, (uint32_t)joined.channel);
+            phy[0x14] = high_band() ? 0 : 1;
+            put32(phy + 0x18, tx_mask());
+            put32(phy + 0x1c, rxchain);
+            phy_size = 40;
+        } else {
+            phy[0x10] = high_band() ? 0 : 1;
+            phy[0x11] = (uint8_t)joined.channel;
+            put32(phy + 0x14, tx_mask());
+            put32(phy + 0x18, rxchain);
+        }
+        last_error[0] = 0;
+        if (send_command(0, 0x08, phy, phy_size, 0, 0, 500) < 0) {
+            iwl_busy = false;
+            wifi_set_state(WIFI_READY, "Could not tune the radio %s", last_error);
+            return -1;
+        }
+        if (!phy_added) {
+            uint8_t binding[24];
+            memset(binding, 0, sizeof(binding));
+            put32(binding + 4, 1);
+            put32(binding + 0x0c, 0xffffffff);
+            put32(binding + 0x10, 0xffffffff);
+            uint8_t reply[4] = { 1, 0, 0, 0 };
+            if (send_command(0, 0x2b, binding, sizeof(binding), reply, sizeof(reply), 500) < 0 || le32(reply) != 0) {
+                iwl_busy = false;
+                wifi_set_state(WIFI_READY, "Could not bind the radio (%x) %s", le32(reply), last_error);
+                return -1;
+            }
+            phy_added = true;
+        }
     }
     joining = true;
     assoc_id = 0;
@@ -3095,9 +3049,922 @@ void iwl8000_poll(void)
     iwl_busy = false;
 }
 
+#define MLD_RING 256
+
+static struct dma mld_cmdq;
+static int mld_cmdq_size;
+static uint32_t mld_cmd_ptr;
+static struct dma g2_free;
+static struct dma g2_used;
+static struct dma g2_context;
+static int mld_rx_read;
+static int mld_rx_write;
+static struct dma mld_ring[2];
+static struct dma mld_bc[2];
+static int mld_qid[2] = { -1, -1 };
+static uint32_t mld_tx_ptr[2];
+static uint32_t rf_id;
+static volatile bool pnvm_done;
+static struct dma pnvm_array;
+static struct dma pnvm_blocks[8];
+static const char *mld_firmware;
+
+static uint32_t mld_wrap(void)
+{
+    return mld_gen3 ? 0xffff : 0xff;
+}
+
+static void tfh_tb(uint8_t *tfd, int index, uint64_t address, uint32_t length)
+{
+    uint8_t *tb = tfd + 2 + 10 * index;
+    put16(tb, (uint16_t)length);
+    put32(tb + 2, (uint32_t)address);
+    put32(tb + 6, (uint32_t)(address >> 32));
+    put16(tfd, (uint16_t)(index + 1));
+}
+
+static int mld_send_command(uint8_t group, uint8_t command, const void *payload, size_t length, void *response,
+                            size_t max, int timeout_ms)
+{
+    size_t total = 8 + length;
+    uint8_t version = cmd_version;
+    cmd_version = 0;
+    if (total > CMD_SLOT_BYTES)
+        return -1;
+    uint32_t ptr = mld_cmd_ptr;
+    int slot = (int)(ptr & (uint32_t)(mld_cmdq_size - 1));
+    int buffer_slot = (int)(ptr & (CMD_SLOTS - 1));
+    uint8_t *buffer = (uint8_t *)cmd_buffers.virt + buffer_slot * CMD_SLOT_BYTES;
+    uint64_t phys = cmd_buffers.phys + (uint64_t)buffer_slot * CMD_SLOT_BYTES;
+    memset(buffer, 0, 8);
+    buffer[0] = command;
+    buffer[1] = group;
+    put16(buffer + 2, (uint16_t)(ptr & 0xff));
+    put16(buffer + 4, (uint16_t)length);
+    buffer[7] = version;
+    if (length)
+        memcpy(buffer + 8, payload, length);
+    uint8_t *tfd = (uint8_t *)mld_cmdq.virt + slot * 256;
+    memset(tfd, 0, 256);
+    tfh_tb(tfd, 0, phys, total < 20 ? (uint32_t)total : 20);
+    if (total > 20)
+        tfh_tb(tfd, 1, phys + 20, (uint32_t)(total - 20));
+    response_buffer = response;
+    response_max = max;
+    response_length = 0;
+    response_ready = false;
+    wait_index = (int)(ptr & 0xff);
+    last_group = group;
+    last_command = command;
+    mld_cmd_ptr = (ptr + 1) & mld_wrap();
+    write32(0x460, mld_cmd_ptr);
+    for (int waited = 0; waited < timeout_ms * 10; waited++) {
+        rx_poll();
+        if (response_ready)
+            break;
+        if (read32(CSR_INT) & INT_SW_ERR) {
+            report_crash();
+            break;
+        }
+        delay_us(100);
+    }
+    wait_index = -1;
+    return response_ready ? (int)response_length : -1;
+}
+
+static void mld_restock(int rbid)
+{
+    if (mld_gen3) {
+        struct rx_free_desc *ring = rx_free_ring.virt;
+        ring[mld_rx_write].rbid = (uint16_t)rbid;
+        ring[mld_rx_write].address = rx_buffers[rbid - 1].phys;
+    } else {
+        uint64_t *ring = g2_free.virt;
+        ring[mld_rx_write] = (rx_buffers[rbid - 1].phys & ~0xfffull) | (uint64_t)rbid;
+    }
+    mld_rx_write = (mld_rx_write + 1) & (RX_BUFFERS - 1);
+}
+
+static void mld_rx_poll(void)
+{
+    volatile uint16_t *closed = rx_status.virt;
+    int count = (closed[0] & 0xfff) & (RX_BUFFERS - 1);
+    bool moved = false;
+    while (mld_rx_read != count) {
+        int rbid;
+        bool fragment = false;
+        if (mld_gen3) {
+            const uint8_t *used = (const uint8_t *)rx_used_ring.virt + 32 * mld_rx_read;
+            rbid = le16(used + 4);
+            fragment = used[6] & 1;
+        } else {
+            rbid = (int)(((uint32_t *)g2_used.virt)[mld_rx_read] & 0xfff);
+        }
+        mld_rx_read = (mld_rx_read + 1) & (RX_BUFFERS - 1);
+        moved = true;
+        if (rbid < 1 || rbid > RX_BUFFERS)
+            continue;
+        const uint8_t *rb = rx_buffers[rbid - 1].virt;
+        size_t offset = 0;
+        while (!fragment && offset + 8 < PAGE_SIZE) {
+            uint32_t flags = le32(rb + offset);
+            if (flags == 0x55550000)
+                break;
+            size_t size = flags & 0x3fff;
+            if (size < 4 || offset + 4 + size > PAGE_SIZE)
+                break;
+            handle_packet(rb + offset, size - 4);
+            if (mld_gen3)
+                break;
+            offset += (size + 4 + 63) & ~(size_t)63;
+        }
+        mld_restock(rbid);
+    }
+    if (moved)
+        write32(RFH_Q0_FRBDCB_WIDX_TRG, (uint32_t)mld_rx_write & ~7u);
+}
+
+static void mld_group_packet(uint8_t group, uint8_t command, const uint8_t *payload, size_t length)
+{
+    if (group == 0x0c && command == 0xfe)
+        pnvm_done = true;
+    else if (group == 3 && command == 0xfb && length >= 12 && le32(payload + 4) == 1 && le32(payload + 8) == 1)
+        te_started = true;
+}
+
+static void mld_tx_response(const uint8_t *payload, size_t length)
+{
+    int count = payload[0] ? payload[0] : 1;
+    if (length < 0x2c + 4u * (size_t)count)
+        return;
+    int queue = le16(payload + 0x24);
+    int slot = queue == mld_qid[0] ? 0 : queue == mld_qid[1] ? 1 : -1;
+    if (slot < 0)
+        return;
+    tx_last_status[slot] = le16(payload + 0x28) & 0xff;
+    tx_read_index[slot] = (int)(le32(payload + 0x28 + 4 * count) & 0xff);
+}
+
+static uint32_t mld_rate(void)
+{
+    static const int cck[4] = { 2, 4, 11, 22 };
+    static const int ofdm[8] = { 12, 18, 24, 36, 48, 72, 96, 108 };
+    int rate = lowest_basic_rate();
+    uint32_t antenna = high_band() ? 0x4000 : 0x8000;
+    for (int i = 0; i < 4; i++)
+        if (cck[i] == rate && !high_band())
+            return antenna | (uint32_t)i;
+    for (int i = 0; i < 8; i++)
+        if (ofdm[i] == rate)
+            return antenna | 0x100 | (uint32_t)i;
+    return antenna | (high_band() ? 0x100u : 0u);
+}
+
+static int mld_tx(int slot, const uint8_t *header, size_t header_length, const uint8_t *body, size_t body_length,
+                  bool encrypt)
+{
+    if (mld_qid[slot] < 0)
+        return -1;
+    uint32_t ptr = mld_tx_ptr[slot];
+    int index = (int)(ptr & (MLD_RING - 1));
+    if (((index - tx_read_index[slot]) & 0xff) >= TX_SLOTS - 4 || body_length > TX_SLOT_BYTES - 256)
+        return -1;
+    struct dma *slots = slot == 0 ? &data_slots : &mgmt_slots;
+    uint8_t *buffer = (uint8_t *)slots->virt + (size_t)(index & (TX_SLOTS - 1)) * TX_SLOT_BYTES;
+    uint64_t phys = slots->phys + (uint64_t)(index & (TX_SLOTS - 1)) * TX_SLOT_BYTES;
+    memset(buffer, 0, 256);
+    buffer[0] = 0x1c;
+    put16(buffer + 2, (uint16_t)((mld_qid[slot] & 0x1f) << 8 | (index & 0xff)));
+    uint8_t *command = buffer + 4;
+    size_t command_length = mld_gen3 ? 0x1c : 0x14;
+    uint16_t length = (uint16_t)(header_length + body_length);
+    uint32_t assist = (uint32_t)(header_length / 2) << 8 | ((header_length & 3) ? 0x2000u : 0);
+    uint32_t flags = encrypt ? 0 : 0x3;
+    put16(command, length);
+    if (mld_gen3) {
+        put16(command + 2, (uint16_t)flags);
+        put32(command + 4, assist);
+    } else {
+        put16(command + 2, (uint16_t)assist);
+        put32(command + 4, flags);
+    }
+    put32(command + 0x10, mld_rate());
+    memcpy(command + command_length, header, header_length);
+    if (encrypt)
+        command[command_length + 1] |= 0x40;
+    memcpy(buffer + 256, body, body_length);
+    uint8_t *tfd = (uint8_t *)mld_ring[slot].virt + index * 256;
+    memset(tfd, 0, 256);
+    tfh_tb(tfd, 0, phys, 20);
+    tfh_tb(tfd, 1, phys + 20, (uint32_t)((4 + command_length + header_length - 20 + 3) & ~3u));
+    tfh_tb(tfd, 2, phys + 256, (uint32_t)body_length);
+    uint16_t *table = mld_bc[slot].virt;
+    table[index] = mld_gen3 ? length : (uint16_t)((length + 3) / 4);
+    mld_tx_ptr[slot] = (ptr + 1) & mld_wrap();
+    write32(0x460, mld_tx_ptr[slot] | (uint32_t)mld_qid[slot] << 16);
+    return index;
+}
+
+static int mld_mac_config(uint32_t action, bool associated, uint16_t aid, uint32_t filter)
+{
+    uint8_t c[0x34];
+    memset(c, 0, sizeof(c));
+    put32(c + 0x04, action);
+    put32(c + 0x08, 5);
+    memcpy(c + 0x0c, mac_address, 6);
+    put32(c + 0x14, filter);
+    c[0x24] = associated ? 1 : 0;
+    put16(c + 0x28, aid);
+    return send_command(3, 0x08, c, sizeof(c), 0, 0, 500);
+}
+
+static int mld_link_config(uint32_t action, uint32_t mask, bool active, uint32_t phy_id, bool full)
+{
+    uint8_t c[0xd0];
+    memset(c, 0, sizeof(c));
+    put32(c + 0x00, action);
+    put32(c + 0x0c, phy_id);
+    memcpy(c + 0x10, mac_address, 6);
+    put32(c + 0x18, mask);
+    put32(c + 0x1c, active ? 1 : 0);
+    uint32_t cck = 0x0f, ofdm = 0x15;
+    if (full)
+        ack_rates(&cck, &ofdm);
+    put32(c + 0x24, cck);
+    put32(c + 0x28, ofdm);
+    static const uint8_t fifo[4] = { 0x02, 0x04, 0x08, 0x10 };
+    for (int ac = 0; ac < 4; ac++) {
+        uint8_t *entry = c + 0x3c + ac * 8;
+        put16(entry, 15);
+        put16(entry + 2, 1023);
+        entry[4] = 2;
+        entry[5] = fifo[ac];
+    }
+    if (full) {
+        put32(c + 0x2c, !high_band() && (joined.capability & 0x20) ? 1 : 0);
+        put32(c + 0x30, high_band() || (joined.capability & 0x400) ? 1 : 0);
+        uint32_t protection = joined.protection ? 1 : 0;
+        if (joined.ht && (joined.ht_protection == 1 || joined.ht_protection == 3))
+            protection |= 6;
+        put32(c + 0x34, protection);
+        put32(c + 0x38, (joined.wmm ? 1u : 0) | (joined.ht ? 2u : 0));
+        if (joined.wmm) {
+            static const int ucode_ac[4] = { 1, 0, 2, 3 };
+            for (int i = 0; i < 4; i++) {
+                const uint8_t *record = joined.wmm_ac[i];
+                int aci = (record[0] >> 5) & 3;
+                uint8_t *entry = c + 0x3c + ucode_ac[aci] * 8;
+                put16(entry, (uint16_t)((1u << (record[1] & 15)) - 1));
+                put16(entry + 2, (uint16_t)((1u << (record[1] >> 4)) - 1));
+                entry[4] = record[0] & 15;
+                entry[5] = fifo[ucode_ac[aci]];
+                put16(entry + 6, (uint16_t)(ie_le16(record + 2) * 32));
+            }
+        }
+        uint32_t period = joined.dtim_period ? joined.dtim_period : 1;
+        put32(c + 0x88, joined.interval);
+        put32(c + 0x8c, (uint32_t)joined.interval * period);
+    }
+    return send_command(3, 0x09, c, sizeof(c), 0, 0, 500);
+}
+
+static bool mld_phy_link(void)
+{
+    uint8_t phy[0x20];
+    memset(phy, 0, sizeof(phy));
+    put32(phy + 0x04, phy_added ? 2 : 1);
+    put32(phy + 0x08, (uint32_t)joined.channel);
+    phy[0x0c] = high_band() ? 0 : 1;
+    if (send_command(0, 0x08, phy, sizeof(phy), 0, 0, 500) < 0)
+        return false;
+    uint8_t rlc[0x20];
+    memset(rlc, 0, sizeof(rlc));
+    put32(rlc + 0x04, 0x2806);
+    cmd_version = 2;
+    send_command(5, 0x08, rlc, sizeof(rlc), 0, 0, 500);
+    return mld_link_config(2, 0x00, false, 0, false) >= 0 && mld_link_config(2, 0x03, true, 0, true) >= 0;
+}
+
+static int mld_mac_context(bool with_bssid, bool associated)
+{
+    (void)with_bssid;
+    return mld_mac_config(2, associated, associated ? assoc_id : 0, associated ? 0x04 : 0x0c);
+}
+
+static int mld_station(bool modify, uint16_t aid)
+{
+    (void)modify;
+    uint8_t c[0x60];
+    memset(c, 0, sizeof(c));
+    memcpy(c + 0x08, joined.bssid, 6);
+    memcpy(c + 0x10, joined.bssid, 6);
+    put32(c + 0x1c, aid);
+    if (aid && joined.ht) {
+        put32(c + 0x28, joined.streams >= 2 ? 1 : 0);
+        put32(c + 0x38, (joined.ampdu >> 2) & 7);
+        put32(c + 0x3c, joined.ampdu & 3);
+    }
+    if (joined.wmm)
+        put32(c + 0x40, 128);
+    return send_command(3, 0x0a, c, sizeof(c), 0, 0, 500) >= 0 ? 0 : -1;
+}
+
+static bool mld_queues(void)
+{
+    static const uint8_t tids[2] = { 0, 15 };
+    for (int slot = 0; slot < 2; slot++) {
+        if (!alloc_once(&mld_ring[slot], MLD_RING * 256) || !alloc_once(&mld_bc[slot], 0x800))
+            return false;
+        memset(mld_ring[slot].virt, 0, MLD_RING * 256);
+        memset(mld_bc[slot].virt, 0, 0x800);
+        uint8_t c[0x24];
+        memset(c, 0, sizeof(c));
+        put32(c + 0x04, 1);
+        c[0x08] = tids[slot];
+        put32(c + 0x10, 5);
+        put32(c + 0x14, (uint32_t)mld_bc[slot].phys);
+        put32(c + 0x18, (uint32_t)(mld_bc[slot].phys >> 32));
+        put32(c + 0x1c, (uint32_t)mld_ring[slot].phys);
+        put32(c + 0x20, (uint32_t)(mld_ring[slot].phys >> 32));
+        uint8_t reply[8];
+        memset(reply, 0, sizeof(reply));
+        if (send_command(5, 0x17, c, sizeof(c), reply, sizeof(reply), 500) < 4)
+            return false;
+        mld_qid[slot] = le16(reply);
+        mld_tx_ptr[slot] = le32(reply + 4) & mld_wrap();
+        tx_read_index[slot] = (int)(mld_tx_ptr[slot] & 0xff);
+        tx_last_status[slot] = 0;
+    }
+    kprintf("wifi: send queues %d and %d\n", mld_qid[0], mld_qid[1]);
+    return true;
+}
+
+static void mld_rate_table(void)
+{
+    uint8_t c[0x1c];
+    memset(c, 0, sizeof(c));
+    bool ht = assoc_id && joined.ht;
+    c[0x05] = ht ? 1 : 0;
+    c[0x06] = 3;
+    c[0x07] = ht && (joined.ht_info & 0x20) ? 1 : 0;
+    static const int rates[12] = { 2, 4, 11, 22, 12, 18, 24, 36, 48, 72, 96, 108 };
+    uint16_t legacy = 0;
+    const uint8_t *lists[2] = { joined.rates, joined.extended };
+    for (int l = 0; l < 2; l++)
+        for (int i = 0; i < lists[l][1]; i++)
+            for (int k = 0; k < 12; k++)
+                if ((lists[l][2 + i] & 0x7f) == rates[k] && !(high_band() && k < 4))
+                    legacy |= (uint16_t)(1u << k);
+    if (!legacy)
+        legacy = high_band() ? 0x0ff0 : 0x0fff;
+    put16(c + 0x0a, legacy);
+    if (ht) {
+        put16(c + 0x0c, 0xff);
+        if (joined.streams >= 2)
+            put16(c + 0x12, 0xff);
+    }
+    send_command(5, 0x0f, c, sizeof(c), 0, 0, 500);
+}
+
+static void mld_protect(void)
+{
+    uint8_t c[0x18];
+    memset(c, 0, sizeof(c));
+    put32(c + 0x04, 1);
+    put32(c + 0x0c, 878);
+    te_started = false;
+    send_command(3, 0x05, c, sizeof(c), 0, 0, 500);
+}
+
+static void mld_finish_association(void)
+{
+    mld_mac_config(2, false, 0, 0x0c);
+    mld_link_config(2, 0xfe, true, 0, true);
+    mld_rate_table();
+    mld_station(true, assoc_id);
+    mld_mac_config(2, true, assoc_id, 0x04);
+    kprintf("wifi: associated with %s, id %d\n", joined.ssid, assoc_id);
+}
+
+static int mld_key(uint16_t flags, const uint8_t *key)
+{
+    uint8_t c[0x50];
+    memset(c, 0, sizeof(c));
+    put32(c + 0x00, key ? 1 : 3);
+    put32(c + 0x04, 1);
+    put32(c + 0x08, (uint32_t)(flags >> 8) & 3);
+    put32(c + 0x0c, (flags & 0x4000) ? 0x42 : 0x02);
+    if (key)
+        memcpy(c + 0x10, key, 16);
+    return send_command(5, 0x18, c, sizeof(c), 0, 0, 500);
+}
+
+static void mld_teardown(void)
+{
+    static const uint8_t tids[2] = { 0, 15 };
+    for (int slot = 0; slot < 2; slot++) {
+        if (mld_qid[slot] < 0)
+            continue;
+        uint8_t c[0x24];
+        memset(c, 0, sizeof(c));
+        put32(c + 0x00, 1);
+        put32(c + 0x04, 1);
+        put32(c + 0x08, tids[slot]);
+        send_command(5, 0x17, c, sizeof(c), 0, 0, 500);
+        mld_qid[slot] = -1;
+    }
+    uint8_t remove[4] = { 0, 0, 0, 0 };
+    send_command(3, 0x0c, remove, sizeof(remove), 0, 0, 500);
+    mld_mac_config(2, false, 0, 0x0c);
+    mld_link_config(2, 0x01, false, 0, false);
+    mld_link_config(2, 0x00, false, 0xffffffff, false);
+    uint8_t phy[0x20];
+    memset(phy, 0, sizeof(phy));
+    put32(phy + 0x04, 3);
+    send_command(0, 0x08, phy, sizeof(phy), 0, 0, 500);
+}
+
+static void mld_probe(uint8_t *request, size_t at)
+{
+    uint8_t *buffer = request + at + 20;
+    static const uint8_t broadcast[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+    buffer[0] = 0x40;
+    memcpy(buffer + 4, broadcast, 6);
+    memcpy(buffer + 10, mac_address, 6);
+    memcpy(buffer + 16, broadcast, 6);
+    static const uint8_t low_band[] = { 0x01, 0x08, 0x02, 0x04, 0x0b, 0x16, 0x0c, 0x12, 0x18,
+                                        0x24, 0x32, 0x04, 0x30, 0x48, 0x60, 0x6c };
+    static const uint8_t high_band_rates[] = { 0x01, 0x08, 0x0c, 0x12, 0x18, 0x24, 0x30, 0x48, 0x60, 0x6c };
+    memcpy(buffer + 26, low_band, sizeof(low_band));
+    memcpy(buffer + 26 + sizeof(low_band), high_band_rates, sizeof(high_band_rates));
+    uint8_t *h = request + at;
+    put16(h + 0, 0);
+    put16(h + 2, 26);
+    put16(h + 4, 26);
+    put16(h + 6, (uint16_t)sizeof(low_band));
+    put16(h + 8, (uint16_t)(26 + sizeof(low_band)));
+    put16(h + 10, (uint16_t)sizeof(high_band_rates));
+    put16(h + 16, (uint16_t)(26 + sizeof(low_band) + sizeof(high_band_rates)));
+}
+
+static size_t mld_scan_request(uint8_t *r)
+{
+    size_t size = 0x794;
+    memset(r, 0, size);
+    put32(r + 0x04, 6);
+    put16(r + 0x08, 0x0082);
+    r[0x0c] = 10;
+    r[0x0d] = 10;
+    r[0x0e] = 2;
+    r[0x0f] = 8;
+    r[0x10] = 10;
+    put16(r + 0x12, 300);
+    put32(r + 0x24, 6);
+    r[0x28] = 110;
+    r[0x29] = 110;
+    r[0x2c] = 0x20;
+    r[0x2d] = (uint8_t)sizeof(scan_channels);
+    r[0x2e] = 10;
+    r[0x2f] = 2;
+    for (size_t i = 0; i < sizeof(scan_channels); i++) {
+        uint8_t *entry = r + 0x30 + i * 8;
+        uint32_t band = scan_channels[i] <= 14 ? 1 : 0;
+        put32(entry, 1 | (mld_gen3 ? band << 30 : 0));
+        entry[4] = scan_channels[i];
+        entry[5] = mld_gen3 ? 0 : (uint8_t)band;
+        entry[6] = 1;
+    }
+    r[0x24a] = 1;
+    mld_probe(r, 0x254);
+    return size;
+}
+
+static bool load_pnvm(void)
+{
+    char name[96];
+    str_copy(name, mld_firmware, sizeof(name));
+    char *dash = 0;
+    for (char *c = name; *c; c++)
+        if (*c == '-')
+            dash = c;
+    if (!dash)
+        return false;
+    str_copy(dash, ".pnvm", sizeof(name) - (size_t)(dash - name));
+    struct file_node *file = fs_find(name);
+    if (!file)
+        return false;
+    if (!alloc_once(&pnvm_array, 512))
+        return false;
+    uint64_t *array = pnvm_array.virt;
+    memset(array, 0, 512);
+    const uint8_t *data = file->data;
+    size_t size = file->size;
+    bool in_section = false;
+    int count = 0;
+    uint32_t total = 0;
+    uint32_t mac_type = (hw_rev >> 4) & 0xfff;
+    uint32_t rf_type = (rf_id >> 12) & 0xfff;
+    for (size_t offset = 0; offset + 8 <= size;) {
+        uint32_t type = le32(data + offset);
+        uint32_t length = le32(data + offset + 4);
+        const uint8_t *value = data + offset + 8;
+        if (offset + 8 + length > size)
+            break;
+        if (type == 64 && length >= 12) {
+            if (count)
+                break;
+            in_section = le32(value) == alive_sku[0] && le32(value + 4) == alive_sku[1] &&
+                         le32(value + 8) == alive_sku[2];
+        } else if (in_section && type == 58 && length >= 4) {
+            if (rf_id && (le16(value) != mac_type || le16(value + 2) != rf_type))
+                in_section = false;
+        } else if (in_section && type == 19 && length > 4 && le32(value) != 0xddddeeee && count < 8) {
+            if (!alloc_once(&pnvm_blocks[count], length - 4))
+                return false;
+            memcpy(pnvm_blocks[count].virt, value + 4, length - 4);
+            array[count] = pnvm_blocks[count].phys;
+            total += length - 4;
+            count++;
+        }
+        offset += 8 + ((length + 3) & ~3u);
+    }
+    if (!count)
+        return false;
+    struct prph_scratch *s = scratch.virt;
+    s->pnvm_base = pnvm_array.phys;
+    s->pnvm_size = total;
+    kprintf("wifi: pnvm %d parts, %u bytes\n", count, total);
+    return true;
+}
+
+static void soc_values(uint32_t *flags, uint32_t *latency)
+{
+    switch (chip->device) {
+    case 0x2723:
+        *flags = 1;
+        *latency = 0;
+        break;
+    case 0x34f0:
+    case 0x3df0:
+    case 0x4df0:
+        *flags = 0xc;
+        *latency = 1820;
+        break;
+    case 0x51f0:
+    case 0x51f1:
+    case 0x54f0:
+    case 0x7a70:
+    case 0x43f0:
+    case 0xa0f0:
+        *flags = 0xa;
+        *latency = 12000;
+        break;
+    default:
+        *flags = 4;
+        *latency = 500;
+        break;
+    }
+}
+
+static bool mld_configure(char *step, size_t step_size)
+{
+    if (!command_ok("echo", step, step_size, send_command(0, 0x03, 0, 0, 0, 0, 500)))
+        return false;
+    uint8_t word[4] = { 2, 0, 0, 0 };
+    init_complete = false;
+    if (!command_ok("init setup", step, step_size, send_command(2, 0x03, word, 4, 0, 0, 1000)))
+        return false;
+    word[0] = 0;
+    if (!command_ok("nvm done", step, step_size, send_command(0x0c, 0x00, word, 4, 0, 0, 1000)))
+        return false;
+    if (!wait_for(&init_complete, 2000)) {
+        format(step, step_size, "the firmware did not finish starting %s", last_error);
+        return false;
+    }
+    static uint8_t nvm[0x200];
+    if (send_command(0x0c, 0x02, word, 4, nvm, sizeof(nvm), 1000) >= 0x14)
+        kprintf("wifi: nvm chains tx %x rx %x, bands %x\n", le32(nvm + 0x0c), le32(nvm + 0x10), le32(nvm + 0x08));
+    if (!read_mac_csr()) {
+        format(step, step_size, "could not read the Wi-Fi address");
+        return false;
+    }
+    kprintf("wifi: address %x:%x:%x:%x:%x:%x\n", mac_address[0], mac_address[1], mac_address[2], mac_address[3],
+            mac_address[4], mac_address[5]);
+    uint8_t antennas[4] = { 3, 0, 0, 0 };
+    if (!command_ok("antenna setup", step, step_size, send_command(0, 0x98, antennas, 4, 0, 0, 500)))
+        return false;
+    send_coex();
+    uint8_t soc[8];
+    uint32_t flags, latency;
+    soc_values(&flags, &latency);
+    put32(soc, flags);
+    put32(soc + 4, latency);
+    send_command(2, 0x01, soc, sizeof(soc), 0, 0, 500);
+    uint8_t mcc[28];
+    memset(mcc, 0, sizeof(mcc));
+    put16(mcc, 0x5a5a);
+    mcc[2] = 0x10;
+    static uint8_t mcc_reply[0x200];
+    if (!command_ok("region setup", step, step_size,
+                    send_command(0, 0xc8, mcc, sizeof(mcc), mcc_reply, sizeof(mcc_reply), 1000)))
+        return false;
+    uint8_t config[12] = { 0, 0, 0, 0, 3, 0, 0, 0, 3, 0, 0, 0 };
+    if (!command_ok("scan setup", step, step_size, send_command(1, 0x0c, config, sizeof(config), 0, 0, 500)))
+        return false;
+    if (!command_ok("interface setup", step, step_size, mld_mac_config(1, false, 0, 0x0c)) ||
+        !command_ok("link setup", step, step_size, mld_link_config(1, 0, false, 0xffffffff, false)))
+        return false;
+    return true;
+}
+
+static const char *mld_pick_firmware(const struct pci_device *dev)
+{
+    if (chip->family == FAMILY_GEN3) {
+        uint32_t subsystem = pci_read(dev, 0x2c) >> 16;
+        if (chip->device == 0x2725 && subsystem != 0x0090)
+            return "system/firmware/iwlwifi-ty-a0-gf-a0-89.ucode";
+        return "system/firmware/iwlwifi-so-a0-gf-a0-89.ucode";
+    }
+    if (chip->device == 0x2723)
+        return "system/firmware/iwlwifi-cc-a0-77.ucode";
+    uint32_t rf_type = (rf_id >> 12) & 0xfff;
+    if (rf_type == 0x105 || rf_type == 0x108)
+        return 0;
+    uint32_t mac = (hw_rev >> 4) & 0xfff;
+    if (mac == 0x35)
+        return "system/firmware/iwlwifi-QuZ-a0-hr-b0-77.ucode";
+    if ((hw_rev & 0xf) >= 2)
+        return "system/firmware/iwlwifi-Qu-c0-hr-b0-77.ucode";
+    return "system/firmware/iwlwifi-Qu-b0-hr-b0-77.ucode";
+}
+
+static bool mld_rings(void)
+{
+    mld_cmdq_size = mld_gen3 ? 128 : 32;
+    if (!alloc_once(&mld_cmdq, (size_t)mld_cmdq_size * 256) || !alloc_once(&rx_status, PAGE_SIZE) ||
+        !alloc_once(&cmd_buffers, CMD_SLOTS * CMD_SLOT_BYTES) || !alloc_once(&data_slots, TX_SLOTS * TX_SLOT_BYTES) ||
+        !alloc_once(&mgmt_slots, TX_SLOTS * TX_SLOT_BYTES))
+        return false;
+    memset(mld_cmdq.virt, 0, (size_t)mld_cmdq_size * 256);
+    memset(rx_status.virt, 0, PAGE_SIZE);
+    for (int i = 0; i < RX_BUFFERS; i++)
+        if (!alloc_once(&rx_buffers[i], PAGE_SIZE))
+            return false;
+    if (mld_gen3) {
+        if (!alloc_once(&rx_free_ring, RX_BUFFERS * sizeof(struct rx_free_desc)) ||
+            !alloc_once(&rx_used_ring, RX_BUFFERS * sizeof(struct rx_used_desc)))
+            return false;
+        struct rx_free_desc *ring = rx_free_ring.virt;
+        for (int i = 0; i < RX_BUFFERS; i++) {
+            ring[i].rbid = (uint16_t)(i + 1);
+            ring[i].address = rx_buffers[i].phys;
+        }
+        memset(rx_used_ring.virt, 0, RX_BUFFERS * sizeof(struct rx_used_desc));
+    } else {
+        if (!alloc_once(&g2_free, RX_BUFFERS * 8) || !alloc_once(&g2_used, RX_BUFFERS * 4))
+            return false;
+        uint64_t *ring = g2_free.virt;
+        for (int i = 0; i < RX_BUFFERS; i++)
+            ring[i] = (rx_buffers[i].phys & ~0xfffull) | (uint64_t)(i + 1);
+        memset(g2_used.virt, 0, RX_BUFFERS * 4);
+    }
+    mld_rx_read = 0;
+    mld_rx_write = RX_BUFFERS - 1;
+    mld_cmd_ptr = 0;
+    return true;
+}
+
+static bool mld_place(uint8_t *base, size_t umac_at, size_t lmac_at, size_t paging_at)
+{
+    uint64_t *umac = (uint64_t *)(base + umac_at);
+    uint64_t *lmac = (uint64_t *)(base + lmac_at);
+    uint64_t *paging = (uint64_t *)(base + paging_at);
+    int lmac_count = count_sections(0);
+    int umac_count = count_sections(lmac_count + 1);
+    int paging_count = count_sections(lmac_count + umac_count + 2);
+    if (lmac_count > DRAM_ENTRIES || umac_count > DRAM_ENTRIES || paging_count > DRAM_ENTRIES)
+        return false;
+    for (int i = 0; i < lmac_count; i++)
+        if (!place_section(&sections[i], &lmac[i]))
+            return false;
+    for (int i = 0; i < umac_count; i++)
+        if (!place_section(&sections[lmac_count + 1 + i], &umac[i]))
+            return false;
+    for (int i = 0; i < paging_count; i++)
+        if (!place_section(&sections[lmac_count + umac_count + 2 + i], &paging[i]))
+            return false;
+    kprintf("wifi: firmware has %d lmac, %d umac and %d paging sections\n", lmac_count, umac_count, paging_count);
+    return true;
+}
+
+static bool mld_context(void)
+{
+    if (mld_gen3) {
+        if (!alloc_once(&scratch, sizeof(struct prph_scratch)) || !alloc_once(&prph_info, PAGE_SIZE) ||
+            !alloc_once(&context, sizeof(struct context_info)) || !iml || !alloc_once(&iml_copy, iml_length))
+            return false;
+        memset(scratch.virt, 0, sizeof(struct prph_scratch));
+        memset(prph_info.virt, 0, PAGE_SIZE);
+        memset(context.virt, 0, sizeof(struct context_info));
+        struct prph_scratch *s = scratch.virt;
+        s->mac_id = (uint16_t)hw_rev;
+        s->size = (uint16_t)(sizeof(struct prph_scratch) / 4);
+        s->control_flags = SCRATCH_RB_SIZE_4K | SCRATCH_MTR_MODE | SCRATCH_MTR_FORMAT_256B;
+        s->free_rbd_addr = rx_free_ring.phys;
+        if (!mld_place((uint8_t *)s, __builtin_offsetof(struct prph_scratch, umac_img),
+                       __builtin_offsetof(struct prph_scratch, lmac_img),
+                       __builtin_offsetof(struct prph_scratch, virtual_img)))
+            return false;
+        struct context_info *c = context.virt;
+        c->prph_info_base = prph_info.phys;
+        c->prph_scratch_base = scratch.phys;
+        c->prph_scratch_size = sizeof(struct prph_scratch);
+        c->cr_head_idx_base = rx_status.phys;
+        c->tr_tail_idx_base = prph_info.phys + PAGE_SIZE / 2;
+        c->cr_tail_idx_base = prph_info.phys + 3 * PAGE_SIZE / 4;
+        c->mtr_base = mld_cmdq.phys;
+        c->mcr_base = rx_used_ring.phys;
+        c->mtr_size = (uint16_t)(log2_of(mld_cmdq_size) - 3);
+        c->mcr_size = (uint16_t)log2_of(RX_BUFFERS);
+        memcpy(iml_copy.virt, iml, iml_length);
+        return true;
+    }
+    if (!alloc_once(&g2_context, 0x700))
+        return false;
+    uint8_t *c = g2_context.virt;
+    memset(c, 0, 0x700);
+    put16(c + 0x00, (uint16_t)hw_rev);
+    put16(c + 0x04, 0x1c0);
+    put32(c + 0x08, 0x100 | (uint32_t)log2_of(RX_BUFFERS) << 4 | 4u << 9);
+    put32(c + 0x18, (uint32_t)g2_free.phys);
+    put32(c + 0x1c, (uint32_t)(g2_free.phys >> 32));
+    put32(c + 0x20, (uint32_t)g2_used.phys);
+    put32(c + 0x24, (uint32_t)(g2_used.phys >> 32));
+    put32(c + 0x28, (uint32_t)rx_status.phys);
+    put32(c + 0x2c, (uint32_t)(rx_status.phys >> 32));
+    put32(c + 0x30, (uint32_t)mld_cmdq.phys);
+    put32(c + 0x34, (uint32_t)(mld_cmdq.phys >> 32));
+    c[0x38] = (uint8_t)(log2_of(mld_cmdq_size) - 3);
+    return mld_place(c, 0x0c0, 0x2c0, 0x4c0);
+}
+
+static void boot_mld(const struct pci_device *dev)
+{
+    running_8000 = false;
+    mld_mode = false;
+    mld_gen3 = chip->family == FAMILY_GEN3;
+    last_error[0] = 0;
+    crash_reported = false;
+    pnvm_done = false;
+    alive_sku[0] = alive_sku[1] = alive_sku[2] = 0;
+    mld_qid[0] = mld_qid[1] = -1;
+    desc_size = mld_gen3 ? 0x40 : 0x30;
+    desc_energy = mld_gen3 ? 0x28 : 0x20;
+    desc_channel = mld_gen3 ? 0x2a : 0x22;
+    desc_gp2 = mld_gen3 ? 0x2c : 0x24;
+    pci_write(dev, 0x04, pci_read(dev, 0x04) | 0x406);
+    regs = pci_map_bar(dev, 0, 0x4000);
+    if (!regs) {
+        wifi_set_state(WIFI_FAILED, "%s found, but its registers could not be mapped", chip->name);
+        return;
+    }
+    hw_rev = read32(CSR_HW_REV);
+    if (!prepare_card()) {
+        wifi_set_state(WIFI_FAILED, "%s did not become ready", chip->name);
+        return;
+    }
+    set_bits(0x088, 0x20);
+    if (!mld_gen3) {
+        uint32_t hpm = 0, wfpm = 0;
+        if (read_prph(0xa03440, &hpm) && hpm != 0xffffffffu && (hpm & 0x1000) && read_prph(0xa04d00, &wfpm) &&
+            !(wfpm & 0x1000))
+            write_prph_old(0xa03440, hpm & ~0x1000u);
+    }
+    set_bits(0x020, 0x80);
+    delay_us(6000);
+    if (!prepare_card()) {
+        wifi_set_state(WIFI_FAILED, "%s did not come back after a reset", chip->name);
+        return;
+    }
+    write32(CSR_INT_MASK, 0);
+    write32(CSR_INT, 0xffffffff);
+    write32(CSR_FH_INT_STATUS, 0xffffffff);
+    if (!(read32(CSR_GP_CNTRL) & GP_HW_RF_KILL_SW)) {
+        wifi_set_state(WIFI_FAILED, "%s is switched off by the airplane mode switch", chip->name);
+        return;
+    }
+    write32(CSR_UCODE_DRV_GP1_CLR, 0x2);
+    write32(CSR_UCODE_DRV_GP1_CLR, 0x4);
+    set_bits(0x03c, 0x2);
+    if (chip->device == 0x2723)
+        delay_us(2000);
+    if (!power_up()) {
+        wifi_set_state(WIFI_FAILED, "%s did not power up", chip->name);
+        return;
+    }
+    rf_id = read32(0x09c);
+    mld_firmware = mld_pick_firmware(dev);
+    struct file_node *file = mld_firmware ? fs_find(mld_firmware) : 0;
+    if (!file) {
+        wifi_set_state(WIFI_FAILED, "%s found, but its firmware file is missing", chip->name);
+        return;
+    }
+    char version[64];
+    section_count = 0;
+    iml = 0;
+    memset(fw_capa, 0, sizeof(fw_capa));
+    if (!parse_firmware(file->data, file->size, version, sizeof(version), TLV_SEC_RT, mld_gen3)) {
+        wifi_set_state(WIFI_FAILED, "%s firmware file could not be read", chip->name);
+        return;
+    }
+    kprintf("wifi: %s revision %x rf %x, firmware %s\n", chip->name, hw_rev, rf_id, version);
+    if (mld_gen3)
+        write_prph(0xd05c00, 0x01000000);
+    else
+        write_prph_old(0xa05c00, 0x01000000);
+    if (!mld_gen3) {
+        uint32_t sku = fw_phy_sku ? fw_phy_sku : 0x330018;
+        uint32_t config = read32(CSR_HW_IF_CONFIG);
+        config = (config & ~0xff0fu) | (hw_rev & 0xf) | (sku & 3) << 10 | ((sku >> 2) & 3) << 14 |
+                 ((sku >> 4) & 3) << 12;
+        write32(CSR_HW_IF_CONFIG, config);
+    }
+    *(volatile uint8_t *)(regs + 0x004) = 0x40;
+    if (!mld_rings() || !mld_context()) {
+        wifi_set_state(WIFI_FAILED, "%s: not enough memory for the firmware", chip->name);
+        return;
+    }
+    set_bits(CSR_MAC_SHADOW_REG_CTRL, 0x800fffff);
+    mld_mode = true;
+    alive_seen = false;
+    alive_status = 0;
+    write32(CSR_INT, 0xffffffff);
+    write32(CSR_INT_MASK, 0x80000001u);
+    if (mld_gen3) {
+        write64(CSR_CTXT_INFO_ADDR, context.phys);
+        write64(CSR_IML_DATA_ADDR, iml_copy.phys);
+        write32(CSR_IML_SIZE_ADDR, iml_length);
+        set_bits(CSR_CTXT_INFO_BOOT_CTRL, AUTO_FUNC_BOOT_ENA);
+        write32(0x2808, 0x2);
+        write_prph(0xd05c44, 1);
+        for (int waited = 0; waited < 100000 && !(read32(0x2808) & 0x2); waited += 100) {
+            read32(0x0dc);
+            delay_us(100);
+        }
+    } else {
+        write64(0x040, g2_context.phys);
+        if (chip->device == 0x2723) {
+            write32(0x0d4, 0x88fa88fa);
+        } else {
+            write_prph_old(0xa0348c, 0xf);
+            write_prph_old(0xa03480, 0x88fa88fa);
+        }
+        write_prph_old(0xa05c44, 1);
+    }
+    uint32_t cause = 0;
+    for (int waited = 0; waited < 2000000; waited += 100) {
+        cause = read32(CSR_INT);
+        if ((cause & (INT_ALIVE | INT_SW_ERR | INT_HW_ERR)) || (read32(0x2808) & 1))
+            break;
+        delay_us(100);
+    }
+    write32(CSR_INT, cause);
+    write32(RFH_Q0_FRBDCB_WIDX_TRG, (RX_BUFFERS - 1) & ~7u);
+    if (!wait_for(&alive_seen, 2000) || alive_status != 0xcafe) {
+        mld_mode = false;
+        wifi_set_state(WIFI_FAILED, "%s firmware did not start (cause %x, iml %x, status %x) %s", chip->name, cause,
+                       read32(CSR_IML_RESP_ADDR), alive_status, last_error);
+        return;
+    }
+    kprintf("wifi: firmware running, sku %x %x %x\n", alive_sku[0], alive_sku[1], alive_sku[2]);
+    if (alive_sku[0] || alive_sku[1] || alive_sku[2]) {
+        bool loaded = mld_gen3 && load_pnvm();
+        if (mld_gen3 && !loaded) {
+            mld_mode = false;
+            wifi_set_state(WIFI_FAILED, "%s: its radio settings file (pnvm) is missing or does not match", chip->name);
+            return;
+        }
+        if (mld_gen3)
+            write_prph(0xd05c04, 0x00100000);
+        else
+            write_prph_old(0xa05c04, 0x00100000);
+        if (!wait_for((bool *)&pnvm_done, 500) && mld_gen3)
+            kprintf("wifi: no answer to the radio settings, going on\n");
+    }
+    char step[112];
+    if (!mld_configure(step, sizeof(step))) {
+        mld_mode = false;
+        wifi_set_state(WIFI_FAILED, "%s setup: %s", chip->name, step);
+        return;
+    }
+    running_8000 = true;
+    wifi_set_state(WIFI_READY, "%s is ready. Press Scan to look for networks.", chip->name);
+}
+
 static bool gen1_family(void)
 {
-    return chip->family == FAMILY_8000 || chip->family == FAMILY_7000 || chip->family == FAMILY_9000;
+    return chip->family == FAMILY_8000 || chip->family == FAMILY_7000 || chip->family == FAMILY_9000 ||
+           chip->family == FAMILY_GEN2 || chip->family == FAMILY_GEN3;
 }
 
 bool iwl_probe(void)
@@ -3113,8 +3980,7 @@ bool iwl_probe(void)
             chip = &chips[i];
     wifi_set_chip(chip->name);
     device_add("pci wifi: %s", chip->name);
-    if (chip->family != FAMILY_GEN3 && chip->family != FAMILY_8000 && chip->family != FAMILY_7000 &&
-        chip->family != FAMILY_9000) {
+    if (!gen1_family()) {
         wifi_set_state(WIFI_UNSUPPORTED, "%s found. This chip is not supported yet.", chip->name);
         return true;
     }
@@ -3133,8 +3999,8 @@ void iwl_start(void)
     failed_section = -1;
     load_error[0] = 0;
     wifi_set_state(WIFI_STARTING, "Starting %s", chip->name);
-    if (chip->family == FAMILY_GEN3)
-        boot_gen3(found_device);
+    if (chip->family == FAMILY_GEN3 || chip->family == FAMILY_GEN2)
+        boot_mld(found_device);
     else
         boot_8000(found_device);
 }
