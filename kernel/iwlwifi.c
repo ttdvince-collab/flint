@@ -813,7 +813,16 @@ static void boot_8000(const struct pci_device *dev)
         return;
     }
     set_bits(CSR_MAC_SHADOW_REG_CTRL, 0x800fffff);
-    if (!dma_alloc(&chunk_buffer, FH_CHUNK_MAX) || !start_legacy_rx() || !start_legacy_tx()) {
+    write32(CSR_INT, 0xffffffff);
+    bool rx_ok = dma_alloc(&chunk_buffer, FH_CHUNK_MAX) && start_legacy_rx();
+    delay_us(2000);
+    uint32_t after_rx = read32(CSR_INT);
+    bool tx_ok = rx_ok && start_legacy_tx();
+    delay_us(2000);
+    uint32_t after_tx = read32(CSR_INT);
+    kprintf("wifi: interrupt causes after rx setup %x, after tx setup %x, buffer at %lx\n", after_rx, after_tx,
+            chunk_buffer.phys);
+    if (!rx_ok || !tx_ok) {
         wifi_set_state(WIFI_FAILED, "%s: not enough memory for the firmware (step 3 of 5)", chip->name);
         return;
     }
@@ -829,8 +838,11 @@ static void boot_8000(const struct pci_device *dev)
     }
     int index = 0;
     if (!load_cpu(1, &index) || !load_cpu(2, &index)) {
-        wifi_set_state(WIFI_FAILED, "%s did not take firmware section %d of %d (step 4 of 5): %s", chip->name,
-                       failed_section + 1, section_count, load_error);
+        wifi_set_state(WIFI_FAILED,
+                       "%s did not take firmware section %d of %d (step 4 of 5): %s. Before the copy: rx %x, tx %x, "
+                       "buffer %lx",
+                       chip->name, failed_section + 1, section_count, load_error, after_rx, after_tx,
+                       chunk_buffer.phys);
         return;
     }
     write32(CSR_INT_MASK, INT_ALIVE | INT_SW_ERR | INT_HW_ERR);

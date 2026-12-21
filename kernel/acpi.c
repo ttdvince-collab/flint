@@ -113,6 +113,43 @@ static void read_fadt(const uint8_t *fadt)
         find_sleep_state(table);
 }
 
+static int release_iommu(const uint8_t *dmar)
+{
+    uint32_t length = read32(dmar + 4);
+    int released = 0;
+    for (uint32_t offset = 48; offset + 16 <= length;) {
+        uint16_t type = (uint16_t)(dmar[offset] | dmar[offset + 1] << 8);
+        uint16_t size = (uint16_t)(dmar[offset + 2] | dmar[offset + 3] << 8);
+        if (size < 4)
+            break;
+        if (type == 0 && size >= 16) {
+            uint64_t base = read64(dmar + offset + 8);
+            volatile uint8_t *unit = vmm_map_mmio(base, 0x1000);
+            volatile uint32_t *command = (volatile uint32_t *)(unit + 0x18);
+            volatile uint32_t *status = (volatile uint32_t *)(unit + 0x1c);
+            volatile uint32_t *protect = (volatile uint32_t *)(unit + 0x64);
+            uint32_t state = *status;
+            bool changed = false;
+            if (state & (1u << 31)) {
+                *command = (state & 0x96ffffffu) & ~(1u << 31);
+                for (int i = 0; i < 1000000 && (*status & (1u << 31)); i++)
+                    __asm__ volatile("pause");
+                changed = true;
+            }
+            if (*protect & (1u << 31)) {
+                *protect = 0;
+                for (int i = 0; i < 1000000 && (*protect & 1u); i++)
+                    __asm__ volatile("pause");
+                changed = true;
+            }
+            if (changed)
+                released++;
+        }
+        offset += size;
+    }
+    return released;
+}
+
 void acpi_init(void)
 {
     struct limine_rsdp_response *response = rsdp_request.response;
@@ -133,6 +170,15 @@ void acpi_init(void)
         return;
     }
     read_fadt(fadt);
+    const uint8_t *dmar = find_table(root, wide, "DMAR");
+    if (dmar) {
+        int released = release_iommu(dmar);
+        if (released)
+            kprintf("iommu: turned off the firmware's dma protection on %d unit%s\n", released,
+                    released == 1 ? "" : "s");
+        else
+            kprintf("iommu: present, dma protection already off\n");
+    }
     kprintf("acpi: power off %s, reset register %s\n", power.can_sleep ? "ready" : "missing",
             power.reset_address ? "ready" : "missing");
 }
