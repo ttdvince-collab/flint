@@ -170,7 +170,7 @@ To keep files, format a USB stick or a spare partition as FAT32 with the volume 
 volume with that label, so other disks and partitions are never touched. Plug USB sticks in
 before booting.
 
-### Without a USB stick (Windows laptops)
+### Without a USB stick (Windows and Linux laptops)
 
 `make laptop` builds `flint-laptop.zip`. Unzip it on the laptop, open PowerShell as
 administrator in that folder and run:
@@ -182,7 +182,14 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 It copies Limine, the kernel and the initrd into `\EFI\limine\` on the EFI system partition
 (about 16 MB) and adds a "flint" entry to the firmware boot menu with `bcdedit`. Nothing else on
 the disk changes and Windows still starts by default; pick flint from the boot menu (often F12,
-F9 or Esc). Turn off Secure Boot first. `uninstall.ps1` removes the entry and the files. On a
+F9 or Esc). Turn off Secure Boot first. `uninstall.ps1` removes the entry and the files.
+
+On Linux (tested only for syntax so far, written for UEFI distributions with GRUB such as Linux
+Mint and Ubuntu), unzip it and run `sudo sh install.sh` in that folder. It copies the same files
+to `/boot/efi/EFI/limine/`, adds a "flint" firmware boot entry with `efibootmgr` (placed after
+your current system, so Linux still starts by default) and a "flint" entry in the GRUB menu (hold
+Shift or press Esc while starting if the menu is hidden). `sudo sh uninstall.sh` removes all of
+it. On a
 laptop without a FLINT volume, accounts and files last until shutdown. The kit boots in QEMU from
 an EFI partition laid out the same way, but it has not been tried on a real laptop yet; Wi-Fi
 cards and I2C touchpads have no drivers, so plan on a USB mouse and a cable for the network.

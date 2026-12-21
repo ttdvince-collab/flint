@@ -219,10 +219,11 @@ $(BUILD)/initrd.tar: $(PROGRAM_BINARIES) $(ROOTFS_FILES) assets/wallpaper-stars.
 	printf '%s\n' "$(VERSION)" > $(BUILD)/rootfs/system/version.txt
 	tar --format=ustar -cf $@ -C $(BUILD)/rootfs .
 
-$(LAPTOP): $(BUILD)/flint.elf $(BUILD)/initrd.tar limine/limine.h tools/laptop/install.ps1 tools/laptop/uninstall.ps1 tools/laptop/limine.conf
+$(LAPTOP): $(BUILD)/flint.elf $(BUILD)/initrd.tar limine/limine.h tools/laptop/install.ps1 tools/laptop/uninstall.ps1 \
+		tools/laptop/install.sh tools/laptop/uninstall.sh tools/laptop/limine.conf
 	mkdir -p $(BUILD)/flint-laptop
 	cp limine/BOOTX64.EFI $(BUILD)/flint.elf $(BUILD)/initrd.tar tools/laptop/install.ps1 tools/laptop/uninstall.ps1 \
-		tools/laptop/limine.conf $(BUILD)/flint-laptop/
+		tools/laptop/install.sh tools/laptop/uninstall.sh tools/laptop/limine.conf $(BUILD)/flint-laptop/
 	cd $(BUILD) && $(PYTHON) -m zipfile -c ../$@ flint-laptop
 
 $(UPDATE): $(BUILD)/initrd.tar
