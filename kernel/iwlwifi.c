@@ -43,6 +43,11 @@
 #define INT_FH_TX (1u << 27)
 #define TLV_SEC_INIT 20
 #define FH_TSSR_TX_STATUS 0x1eb0
+#define FH_KW_MEM_ADDR 0x197c
+#define SCD_TXFACT 0xa02c10
+#define SCD_GP_CTRL 0xa02da8
+#define LEGACY_QUEUES 31
+#define LEGACY_TFD_RING (256 * 128)
 #define FH_TSSR_TX_ERROR 0x1eb8
 
 #define IF_CONFIG_HAP_WAKE_L1A 0x00080000
@@ -712,6 +717,33 @@ static bool start_legacy_rx(void)
     return true;
 }
 
+static struct dma keep_warm;
+static struct dma legacy_tfd;
+
+static uint32_t legacy_queue_register(int queue)
+{
+    if (queue < 16)
+        return 0x19d0 + 4u * (uint32_t)queue;
+    if (queue < 20)
+        return 0x1bf0 + 4u * (uint32_t)(queue - 16);
+    return 0x1b20 + 4u * (uint32_t)(queue - 20);
+}
+
+static bool start_legacy_tx(void)
+{
+    if (!dma_alloc(&keep_warm, PAGE_SIZE) || !dma_alloc(&legacy_tfd, LEGACY_TFD_RING))
+        return false;
+    if (!write_prph_old(SCD_TXFACT, 0) || !write_direct(FH_KW_MEM_ADDR, (uint32_t)(keep_warm.phys >> 4)))
+        return false;
+    for (int queue = 0; queue < LEGACY_QUEUES; queue++)
+        if (!write_direct(legacy_queue_register(queue), (uint32_t)(legacy_tfd.phys >> 8)))
+            return false;
+    uint32_t control = 0;
+    if (read_prph(SCD_GP_CTRL, &control))
+        write_prph_old(SCD_GP_CTRL, control | (1u << 18) | 1u);
+    return true;
+}
+
 static bool wait_for_legacy_alive(char *version, size_t size)
 {
     volatile uint16_t *closed = rx_status.virt;
@@ -781,11 +813,13 @@ static void boot_8000(const struct pci_device *dev)
         return;
     }
     set_bits(CSR_MAC_SHADOW_REG_CTRL, 0x800fffff);
-    if (!dma_alloc(&chunk_buffer, FH_CHUNK_MAX) || !start_legacy_rx()) {
+    if (!dma_alloc(&chunk_buffer, FH_CHUNK_MAX) || !start_legacy_rx() || !start_legacy_tx()) {
         wifi_set_state(WIFI_FAILED, "%s: not enough memory for the firmware (step 3 of 5)", chip->name);
         return;
     }
     pci_write(dev, 0x04, pci_read(dev, 0x04) | 0x400);
+    write32(CSR_INT, 0xffffffff);
+    write32(CSR_FH_INT_STATUS, 0xffffffff);
     write32(CSR_INT_MASK, INT_FH_TX);
     write32(CSR_UCODE_DRV_GP1_CLR, 0x2);
     write_prph_old(WFPM_GP2, 0x01010101);
