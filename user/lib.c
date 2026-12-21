@@ -399,6 +399,11 @@ void free(void *pointer)
     }
 }
 
+size_t malloc_usable_size(void *pointer)
+{
+    return pointer ? ((struct block *)((uint8_t *)pointer - BLOCK_HEADER))->size : 0;
+}
+
 void *realloc(void *pointer, size_t size)
 {
     if (!pointer)

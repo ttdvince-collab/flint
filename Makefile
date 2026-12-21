@@ -12,6 +12,7 @@ BEARSSL_TAG := v0.6
 STB_COMMIT := 6b5799bae8a1fe3792691ef4b72ae26434c3e799
 NANOSVG_COMMIT := 239e102ec2c691f2902e20ace2ed36ee4a35cfe6
 LIBWEBP_TAG := v1.5.0
+QUICKJS_COMMIT := 6daaa0f12ac4614ffe81376f6f86cc962d4693e7
 CA_BUNDLE := /etc/ssl/certs/ca-certificates.crt
 
 BUILD := build
@@ -21,9 +22,12 @@ COMMON_FLAGS := -target x86_64-unknown-none-elf -std=gnu17 -O2 -Wall -Wextra -ff
 	-fno-stack-protector -fno-stack-check -fno-pic -fno-pie -mno-red-zone \
 	-Iinclude -MMD -MP
 KERNEL_CFLAGS := $(COMMON_FLAGS) -mgeneral-regs-only -mcmodel=kernel -Ilimine
-USER_CFLAGS := $(COMMON_FLAGS) -Iuser -Iuser/libc -Ibearssl/inc -Istb -Inanosvg -Ilibwebp/src
+USER_CFLAGS := $(COMMON_FLAGS) -Iuser -Iuser/libc -Ibearssl/inc -Istb -Inanosvg -Ilibwebp/src -isystem quickjs
 WEBP_CFLAGS := -target x86_64-unknown-none-elf -std=gnu17 -O2 -w -ffreestanding -fno-stack-protector -fno-pic \
 	-fno-pie -mno-red-zone -DNDEBUG -Ilibwebp -Ilibwebp/src -Iuser/libc
+QJS_CFLAGS := -target x86_64-unknown-none-elf -std=gnu17 -O2 -w -ffreestanding -fno-stack-protector -fno-pic \
+	-fno-pie -mno-red-zone -DNDEBUG -nostdlibinc -Iuser/libc -Iquickjs -DCONFIG_VERSION=\"flint\"
+QJS_SOURCES := quickjs dtoa libregexp libunicode cutils
 BEARSSL_CFLAGS := -target x86_64-unknown-none-elf -std=gnu17 -O2 -w -ffreestanding -fno-stack-protector \
 	-fno-pic -fno-pie -mgeneral-regs-only -mno-red-zone -Iuser/libc -Ibearssl/inc -Ibearssl/src \
 	-DBR_USE_URANDOM=0 -DBR_USE_WIN32_RAND=0 -DBR_USE_GETENTROPY=0 -DBR_USE_UNIX_TIME=0 -DBR_USE_WIN32_TIME=0 \
@@ -31,11 +35,11 @@ BEARSSL_CFLAGS := -target x86_64-unknown-none-elf -std=gnu17 -O2 -w -ffreestandi
 
 COMMON_SOURCES := $(wildcard common/*.c)
 KERNEL_SOURCES := $(wildcard kernel/*.c)
-USER_LIB_SOURCES := user/lib.c user/libc.c user/math.c user/terminal.c user/shell.c user/ui.c
-WEB_SOURCES := user/url.c user/http.c user/html.c user/css.c user/image.c user/accounts.c user/session.c \
+USER_LIB_SOURCES := user/lib.c user/libc.c user/math.c user/libm.c user/terminal.c user/shell.c user/ui.c
+WEB_SOURCES := user/jsengine.c user/url.c user/http.c user/html.c user/css.c user/image.c user/accounts.c user/session.c \
 	user/settings.c user/wallpaper.c user/clock.c user/update.c user/store.c
-PROGRAMS := desktop fetch hello crash panic web browser edit view music
-WEB_PROGRAMS := web browser desktop view
+PROGRAMS := desktop fetch hello crash panic web browser edit view music js
+WEB_PROGRAMS := web browser desktop view js
 
 ASSETS_C := $(BUILD)/assets.c
 UI_ASSETS_C := $(BUILD)/ui_assets.c
@@ -95,6 +99,18 @@ nanosvg/nanosvg.h:
 libwebp/src/webp/decode.h:
 	git clone -q --depth 1 --branch $(LIBWEBP_TAG) https://chromium.googlesource.com/webm/libwebp libwebp
 
+quickjs/quickjs.h:
+	rm -rf quickjs
+	git clone -q https://github.com/bellard/quickjs.git quickjs
+	git -c safe.directory='*' -C quickjs checkout -q $(QUICKJS_COMMIT)
+	sed -i 's/^#define CONFIG_ATOMICS$$//' quickjs/quickjs.c
+	sed -i 's/^    js_atomics_free_waiters(rt);$$/#ifdef CONFIG_ATOMICS\n    js_atomics_free_waiters(rt);\n#endif/' quickjs/quickjs.c
+
+$(BUILD)/libquickjs.a: quickjs/quickjs.h $(wildcard user/libc/*.h user/libc/sys/*.h)
+	rm -rf $(BUILD)/quickjs && mkdir -p $(BUILD)/quickjs
+	for f in $(QJS_SOURCES); do $(CC) $(QJS_CFLAGS) -c quickjs/$$f.c -o $(BUILD)/quickjs/$$f.o || exit 1; done
+	$(AR) rcs $@ $(BUILD)/quickjs/*.o
+
 $(BUILD)/libwebpdec.a: libwebp/src/webp/decode.h
 	mkdir -p $(BUILD)/libwebp
 	for f in libwebp/src/dec/*.c libwebp/src/dsp/*.c libwebp/src/utils/*.c; do \
@@ -126,7 +142,7 @@ $(BUILD)/kernel/interrupts.o: kernel/interrupts.asm
 $(BUILD)/flint.elf: $(KERNEL_OBJECTS) kernel/linker.ld
 	$(LD) -nostdlib -static -z max-page-size=0x1000 -T kernel/linker.ld $(KERNEL_OBJECTS) -o $@
 
-$(BUILD)/user/%.o: %.c | bearssl/inc/bearssl.h stb/stb_image.h nanosvg/nanosvg.h libwebp/src/webp/decode.h
+$(BUILD)/user/%.o: %.c | bearssl/inc/bearssl.h stb/stb_image.h nanosvg/nanosvg.h libwebp/src/webp/decode.h quickjs/quickjs.h
 	mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
@@ -167,10 +183,10 @@ store/%.app: $(BUILD)/user/user/%.o $(BUILD)/libflint.a user/linker.ld
 	$(LD) -nostdlib -static -z max-page-size=0x1000 -T user/linker.ld $< $(BUILD)/libflint.a -o $@
 
 $(addprefix $(BUILD)/rootfs/bin/,$(WEB_PROGRAMS)): $(BUILD)/rootfs/bin/%: $(BUILD)/user/user/%.o $(BUILD)/libweb.a \
-		$(BUILD)/libbearssl.a $(BUILD)/libwebpdec.a $(BUILD)/libflint.a user/linker.ld
+		$(BUILD)/libbearssl.a $(BUILD)/libwebpdec.a $(BUILD)/libquickjs.a $(BUILD)/libflint.a user/linker.ld
 	mkdir -p $(dir $@)
 	$(LD) -nostdlib -static -z max-page-size=0x1000 -T user/linker.ld $< $(BUILD)/libweb.a $(BUILD)/libbearssl.a \
-		$(BUILD)/libwebpdec.a $(BUILD)/libflint.a -o $@
+		$(BUILD)/libwebpdec.a $(BUILD)/libquickjs.a $(BUILD)/libflint.a -o $@
 
 $(BUILD)/initrd.tar: $(PROGRAM_BINARIES) $(ROOTFS_FILES) assets/wallpaper-stars.jpg $(BUILD)/flint.elf limine.conf LICENSE
 	cp $(ROOTFS_FILES) $(BUILD)/rootfs/
