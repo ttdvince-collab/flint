@@ -80,6 +80,7 @@ static enum blank_state blank;
 static uint64_t last_input;
 static uint64_t fade_start;
 static uint32_t *fade_pixels;
+static bool lid_closed;
 static int last_minute = -1;
 static uint64_t bounce_start[DOCK_COUNT];
 static bool near_dock;
@@ -743,6 +744,15 @@ static void draw_menu_bar(void)
     format_clock(clock, sizeof(clock));
     int clock_x = screen.width - 16 - ui_text_width(&face_ui, clock);
     ui_text(&screen, clock_x, 5, clock, &face_ui, 0x1d1d1f);
+    struct flint_power_status power_now;
+    if (power_status(&power_now) == 0 && power_now.battery_present) {
+        char battery[32];
+        format(battery, sizeof(battery), "%u%%%s", power_now.battery_percent, power_now.charging ? " charging" : "");
+        clock_x -= 18 + ui_text_width(&face_ui, battery);
+        ui_text(&screen, clock_x, 5, battery, &face_ui, power_now.battery_percent <= 15 && !power_now.charging
+                                                                ? 0xdc2626
+                                                                : 0x1d1d1f);
+    }
     struct account *user = session_user();
     int name_x = clock_x - 20 - ui_text_width(&face_ui_bold, user->name);
     ui_text(&screen, name_x, 5, user->name, &face_ui_bold, 0x1d1d1f);
@@ -1427,6 +1437,8 @@ static void pump_events(void)
                            event.buttons == mouse_buttons;
         if (idle_report)
             continue;
+        if (lid_closed)
+            continue;
         last_input = uptime_ms();
         if (blank != AWAKE) {
             blank = AWAKE;
@@ -1464,8 +1476,33 @@ static void fade_frame(int level)
     fb_present(fade_pixels, 0, 0, screen.width, screen.height);
 }
 
+static void watch_lid(void)
+{
+    static uint64_t last_check;
+    static bool was_open = true;
+    uint64_t now = uptime_ms();
+    if (now - last_check < 300)
+        return;
+    last_check = now;
+    struct flint_power_status power_now;
+    if (power_status(&power_now) < 0 || !power_now.lid_present)
+        return;
+    bool open = power_now.lid_open != 0;
+    lid_closed = !open;
+    if (!open && was_open && fade_pixels) {
+        blank = BLACK;
+        fade_frame(0);
+    } else if (open && !was_open) {
+        blank = AWAKE;
+        last_input = now;
+        dirty = true;
+    }
+    was_open = open;
+}
+
 static bool screen_blanking(void)
 {
+    watch_lid();
     uint64_t now = uptime_ms();
     if (blank == AWAKE) {
         if (now - last_input < IDLE_MS || !fade_pixels)

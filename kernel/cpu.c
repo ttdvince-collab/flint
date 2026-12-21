@@ -205,6 +205,7 @@ static struct interrupt_frame *dispatch(struct interrupt_frame *frame)
         net_tick();
         usb_poll();
         wifi_poll();
+        aml_poll();
         proc_wake_sleepers();
         if (ticks % 10 == 0)
             return proc_schedule(frame);

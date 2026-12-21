@@ -292,6 +292,10 @@ void usb_init(void);
 void usb_poll(void);
 
 void acpi_init(void);
+void aml_init(const uint8_t *dsdt, const uint8_t *const *ssdts, int ssdt_count, const uint8_t *ecdt);
+void aml_poll(void);
+void acpi_late_init(void);
+void aml_status(struct flint_power_status *out);
 __attribute__((noreturn)) void power_off(void);
 __attribute__((noreturn)) void power_reboot(void);
 

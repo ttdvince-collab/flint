@@ -127,8 +127,10 @@ void kmain(void)
                 safe = true;
     }
     if (safe) {
-        kprintf("boot: safe mode, skipping the network, wi-fi and sound\n");
+        kprintf("boot: safe mode, skipping acpi devices, the network, wi-fi and sound\n");
     } else {
+        kprintf("boot: reading acpi devices\n");
+        acpi_late_init();
         kprintf("boot: starting the network\n");
         net_init();
         kprintf("boot: looking for wi-fi\n");

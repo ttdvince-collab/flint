@@ -32,7 +32,20 @@ static int version_value(const char *text)
         else
             break;
     }
-    return parts[0] * 10000 + parts[1] * 100 + parts[2];
+    int beta = 999;
+    for (; *text; text++) {
+        if ((text[0] == 'b' || text[0] == 'B') && (text[1] == 'e' || text[1] == 'E') &&
+            (text[2] == 't' || text[2] == 'T') && (text[3] == 'a' || text[3] == 'A')) {
+            const char *n = text + 4;
+            while (*n == ' ' || *n == '-')
+                n++;
+            beta = 0;
+            while (*n >= '0' && *n <= '9')
+                beta = beta * 10 + *n++ - '0';
+            break;
+        }
+    }
+    return (parts[0] * 10000 + parts[1] * 100 + parts[2]) * 1000 + beta;
 }
 
 static const char *bare(const char *tag)

@@ -132,6 +132,17 @@ struct flint_wifi_network {
     uint8_t channel;
 };
 
+struct flint_power_status {
+    uint8_t lid_present;
+    uint8_t lid_open;
+    uint8_t battery_present;
+    uint8_t battery_percent;
+    uint8_t charging;
+    uint8_t ac_present;
+    uint8_t ac_online;
+    uint8_t reserved;
+};
+
 enum flint_install_op {
     INSTALL_DISKS,
     INSTALL_RUN,
@@ -169,7 +180,8 @@ enum flint_audio { AUDIO_WRITE, AUDIO_PENDING, AUDIO_STOP };
 
 enum flint_power {
     POWER_REBOOT,
-    POWER_OFF
+    POWER_OFF,
+    POWER_STATUS
 };
 
 #define FLINT_NAME_MAX 64

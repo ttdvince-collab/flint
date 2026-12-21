@@ -39,6 +39,7 @@ int proc_list(struct flint_proc_info *list, int max);
 void sysinfo(struct flint_sysinfo *info);
 int device_list(char (*names)[FLINT_DEVICE_NAME], int max);
 void power(enum flint_power action);
+int power_status(struct flint_power_status *out);
 long audio_write(const void *data, size_t length);
 void kernel_panic(void);
 uint32_t getuid(void);

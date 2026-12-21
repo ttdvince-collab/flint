@@ -211,6 +211,11 @@ void power(enum flint_power action)
     syscall1(SYS_POWER, action);
 }
 
+int power_status(struct flint_power_status *out)
+{
+    return (int)syscall2(SYS_POWER, POWER_STATUS, out);
+}
+
 long write(int fd, const void *buffer, size_t length)
 {
     return syscall3(SYS_WRITE, fd, buffer, length);

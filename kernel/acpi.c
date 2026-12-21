@@ -21,6 +21,9 @@ struct power_info {
 };
 
 static struct power_info power;
+static const uint8_t *dsdt_table;
+static const uint8_t *acpi_root;
+static bool acpi_wide;
 
 static inline void outw(uint16_t port, uint16_t value)
 {
@@ -111,6 +114,22 @@ static void read_fadt(const uint8_t *fadt)
     const uint8_t *table = map_table(dsdt);
     if (table)
         find_sleep_state(table);
+    dsdt_table = table;
+}
+
+static void load_aml(const uint8_t *root, bool wide)
+{
+    static const uint8_t *ssdts[32];
+    int count = 0;
+    uint32_t length = read32(root + 4);
+    int step = wide ? 8 : 4;
+    for (uint32_t offset = 36; offset + step <= length && count < 32; offset += step) {
+        uint64_t phys = wide ? read64(root + offset) : read32(root + offset);
+        const uint8_t *table = map_table(phys);
+        if (table && !memcmp(table, "SSDT", 4))
+            ssdts[count++] = table;
+    }
+    aml_init(dsdt_table, ssdts, count, find_table(root, wide, "ECDT"));
 }
 
 static int release_iommu(const uint8_t *dmar)
@@ -181,6 +200,18 @@ void acpi_init(void)
     }
     kprintf("acpi: power off %s, reset register %s\n", power.can_sleep ? "ready" : "missing",
             power.reset_address ? "ready" : "missing");
+    acpi_root = root;
+    acpi_wide = wide;
+}
+
+static void enter_acpi_mode(void);
+
+void acpi_late_init(void)
+{
+    if (!acpi_root || !dsdt_table)
+        return;
+    enter_acpi_mode();
+    load_aml(acpi_root, acpi_wide);
 }
 
 static void enter_acpi_mode(void)

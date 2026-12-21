@@ -443,8 +443,14 @@ static int64_t sys_audio(int op, uint64_t buffer, size_t length)
     return -1;
 }
 
-static int64_t sys_power(int action)
+static int64_t sys_power(int action, uint64_t address)
 {
+    if (action == POWER_STATUS) {
+        if (!user_range(address, sizeof(struct flint_power_status)))
+            return -1;
+        aml_status((struct flint_power_status *)address);
+        return 0;
+    }
     kprintf("flint: %s\n", action == POWER_OFF ? "powering off" : "rebooting");
     if (action == POWER_OFF)
         power_off();
@@ -530,7 +536,7 @@ static int64_t invoke(struct interrupt_frame *f)
     case SYS_DEVICES:
         return sys_devices(f->rdi, (int)f->rsi);
     case SYS_POWER:
-        return sys_power((int)f->rdi);
+        return sys_power((int)f->rdi, f->rsi);
     case SYS_AUDIO:
         return sys_audio((int)f->rdi, f->rsi, f->rdx);
     case SYS_WIFI:

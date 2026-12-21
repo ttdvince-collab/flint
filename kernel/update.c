@@ -16,7 +16,8 @@ static int version_value(const char *text, size_t length)
 {
     int parts[3] = { 0, 0, 0 };
     int index = 0;
-    for (size_t i = 0; i < length && index < 3; i++) {
+    size_t i = 0;
+    for (; i < length && index < 3; i++) {
         if (text[i] >= '0' && text[i] <= '9')
             parts[index] = parts[index] * 10 + text[i] - '0';
         else if (text[i] == '.')
@@ -24,7 +25,20 @@ static int version_value(const char *text, size_t length)
         else
             break;
     }
-    return parts[0] * 10000 + parts[1] * 100 + parts[2];
+    int beta = 999;
+    for (; i + 4 <= length; i++) {
+        if ((text[i] | 32) == 'b' && (text[i + 1] | 32) == 'e' && (text[i + 2] | 32) == 't' &&
+            (text[i + 3] | 32) == 'a') {
+            size_t n = i + 4;
+            while (n < length && (text[n] == ' ' || text[n] == '-'))
+                n++;
+            beta = 0;
+            while (n < length && text[n] >= '0' && text[n] <= '9')
+                beta = beta * 10 + text[n++] - '0';
+            break;
+        }
+    }
+    return (parts[0] * 10000 + parts[1] * 100 + parts[2]) * 1000 + beta;
 }
 
 static bool archive_version(const uint8_t *data, size_t size, char *out, size_t out_size)
