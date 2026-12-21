@@ -80,3 +80,5 @@ void settings_draw(int x, int y, int w, int h);
 void settings_click(int x, int y);
 bool settings_key(int key);
 void settings_scroll(int wheel);
+bool effects_enabled(void);
+void effects_set(bool on);

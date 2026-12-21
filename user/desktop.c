@@ -573,8 +573,28 @@ static void rest_point(int row, int column, float *x, float *y)
     *y = (float)window->y + (float)window->h * row / (MESH - 1);
 }
 
+static int effects = -1;
+
+bool effects_enabled(void)
+{
+    if (effects < 0) {
+        char value[8];
+        setting_load("effects", value, sizeof(value));
+        effects = value[0] != '0';
+    }
+    return effects;
+}
+
+void effects_set(bool on)
+{
+    effects = on;
+    setting_save("effects", on ? "1" : "0");
+}
+
 static void start_wobble(struct window *window)
 {
+    if (!effects_enabled())
+        return;
     wobble.window = window;
     wobble.grabbed = true;
     wobble.last = uptime_ms();
@@ -984,7 +1004,9 @@ static void record_trail(void)
         if (now - trail[i].time < TRAIL_MS)
             trail[keep++] = trail[i];
     trail_count = keep;
-    if (last_x >= 0 && (mouse_x != last_x || mouse_y != last_y)) {
+    if (!effects_enabled())
+        trail_count = 0;
+    else if (last_x >= 0 && (mouse_x != last_x || mouse_y != last_y)) {
         int dx = mouse_x - last_x;
         int dy = mouse_y - last_y;
         if (dx * dx + dy * dy >= TRAIL_SPEED * TRAIL_SPEED) {
