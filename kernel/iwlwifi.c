@@ -86,6 +86,8 @@
 
 enum family {
     FAMILY_OLD,
+    FAMILY_7000,
+    FAMILY_9000,
     FAMILY_8000,
     FAMILY_GEN2,
     FAMILY_GEN3
@@ -96,36 +98,47 @@ struct chip {
     int family;
     const char *name;
     const char *firmware;
+    uint16_t latency;
+    bool integrated;
+    bool shared_clock;
 };
 
 static const struct chip chips[] = {
-    { 0x2725, FAMILY_GEN3, "Intel Wi-Fi 6E AX210", "system/firmware/iwlwifi-ty-a0-gf-a0-89.ucode" },
-    { 0x51f0, FAMILY_GEN3, "Intel Wi-Fi 6E AX211", "system/firmware/iwlwifi-so-a0-gf-a0-89.ucode" },
-    { 0x51f1, FAMILY_GEN3, "Intel Wi-Fi 6E AX211", "system/firmware/iwlwifi-so-a0-gf-a0-89.ucode" },
-    { 0x54f0, FAMILY_GEN3, "Intel Wi-Fi 6E AX211", "system/firmware/iwlwifi-so-a0-gf-a0-89.ucode" },
-    { 0x7a70, FAMILY_GEN3, "Intel Wi-Fi 6E AX211", "system/firmware/iwlwifi-so-a0-gf-a0-89.ucode" },
-    { 0x7af0, FAMILY_GEN3, "Intel Wi-Fi 6E AX211", "system/firmware/iwlwifi-so-a0-gf-a0-89.ucode" },
-    { 0x7e40, FAMILY_GEN3, "Intel Wi-Fi 6E AX211", "system/firmware/iwlwifi-so-a0-gf-a0-89.ucode" },
-    { 0x2723, FAMILY_GEN2, "Intel Wi-Fi 6 AX200", 0 },
-    { 0x02f0, FAMILY_GEN2, "Intel Wi-Fi 6 AX201", 0 },
-    { 0x06f0, FAMILY_GEN2, "Intel Wi-Fi 6 AX201", 0 },
-    { 0x34f0, FAMILY_GEN2, "Intel Wi-Fi 6 AX201", 0 },
-    { 0x3df0, FAMILY_GEN2, "Intel Wi-Fi 6 AX201", 0 },
-    { 0x43f0, FAMILY_GEN2, "Intel Wi-Fi 6 AX201", 0 },
-    { 0x4df0, FAMILY_GEN2, "Intel Wi-Fi 6 AX201", 0 },
-    { 0xa0f0, FAMILY_GEN2, "Intel Wi-Fi 6 AX201", 0 },
-    { 0x2526, FAMILY_OLD, "Intel Wireless-AC 9260", 0 },
-    { 0x9df0, FAMILY_OLD, "Intel Wireless-AC 9560", 0 },
-    { 0xa370, FAMILY_OLD, "Intel Wireless-AC 9560", 0 },
-    { 0x30dc, FAMILY_OLD, "Intel Wireless-AC 9560", 0 },
-    { 0x31dc, FAMILY_OLD, "Intel Wireless-AC 9560", 0 },
-    { 0x271b, FAMILY_OLD, "Intel Wireless-AC 9560", 0 },
-    { 0x271c, FAMILY_OLD, "Intel Wireless-AC 9560", 0 },
-    { 0x24fd, FAMILY_8000, "Intel Wireless-AC 8265", "system/firmware/iwlwifi-8265-36.ucode" },
-    { 0x24f3, FAMILY_8000, "Intel Wireless-AC 8260", "system/firmware/iwlwifi-8000C-36.ucode" },
-    { 0x095a, FAMILY_OLD, "Intel Wireless-AC 7265", 0 },
-    { 0x095b, FAMILY_OLD, "Intel Wireless-AC 7265", 0 },
-    { 0x272b, FAMILY_OLD, "Intel Wi-Fi 7 BE200", 0 },
+    { 0x2725, FAMILY_GEN3, "Intel Wi-Fi 6E AX210", "system/firmware/iwlwifi-ty-a0-gf-a0-89.ucode", 0, false, false },
+    { 0x51f0, FAMILY_GEN3, "Intel Wi-Fi 6E AX211", "system/firmware/iwlwifi-so-a0-gf-a0-89.ucode", 0, false, false },
+    { 0x51f1, FAMILY_GEN3, "Intel Wi-Fi 6E AX211", "system/firmware/iwlwifi-so-a0-gf-a0-89.ucode", 0, false, false },
+    { 0x54f0, FAMILY_GEN3, "Intel Wi-Fi 6E AX211", "system/firmware/iwlwifi-so-a0-gf-a0-89.ucode", 0, false, false },
+    { 0x7a70, FAMILY_GEN3, "Intel Wi-Fi 6E AX211", "system/firmware/iwlwifi-so-a0-gf-a0-89.ucode", 0, false, false },
+    { 0x7af0, FAMILY_GEN3, "Intel Wi-Fi 6E AX211", "system/firmware/iwlwifi-so-a0-gf-a0-89.ucode", 0, false, false },
+    { 0x7e40, FAMILY_GEN3, "Intel Wi-Fi 6E AX211", "system/firmware/iwlwifi-so-a0-gf-a0-89.ucode", 0, false, false },
+    { 0x2723, FAMILY_GEN2, "Intel Wi-Fi 6 AX200", 0, 0, false, false },
+    { 0x02f0, FAMILY_GEN2, "Intel Wi-Fi 6 AX201", 0, 0, false, false },
+    { 0x06f0, FAMILY_GEN2, "Intel Wi-Fi 6 AX201", 0, 0, false, false },
+    { 0x34f0, FAMILY_GEN2, "Intel Wi-Fi 6 AX201", 0, 0, false, false },
+    { 0x3df0, FAMILY_GEN2, "Intel Wi-Fi 6 AX201", 0, 0, false, false },
+    { 0x43f0, FAMILY_GEN2, "Intel Wi-Fi 6 AX201", 0, 0, false, false },
+    { 0x4df0, FAMILY_GEN2, "Intel Wi-Fi 6 AX201", 0, 0, false, false },
+    { 0xa0f0, FAMILY_GEN2, "Intel Wi-Fi 6 AX201", 0, 0, false, false },
+    { 0x2526, FAMILY_9000, "Intel Wireless-AC 9260", "system/firmware/iwlwifi-9260-th-b0-jf-b0-46.ucode", 0, false, false },
+    { 0x271b, FAMILY_9000, "Intel Wireless-AC 9162", "system/firmware/iwlwifi-9260-th-b0-jf-b0-46.ucode", 0, false, false },
+    { 0x271c, FAMILY_9000, "Intel Wireless-AC 9260", "system/firmware/iwlwifi-9260-th-b0-jf-b0-46.ucode", 0, false, false },
+    { 0x9df0, FAMILY_9000, "Intel Wireless-AC 9560", "system/firmware/iwlwifi-9000-pu-b0-jf-b0-46.ucode", 650, true, false },
+    { 0xa370, FAMILY_9000, "Intel Wireless-AC 9560", "system/firmware/iwlwifi-9000-pu-b0-jf-b0-46.ucode", 650, true, false },
+    { 0x30dc, FAMILY_9000, "Intel Wireless-AC 9560", "system/firmware/iwlwifi-9000-pu-b0-jf-b0-46.ucode", 2820, true, false },
+    { 0x31dc, FAMILY_9000, "Intel Wireless-AC 9560", "system/firmware/iwlwifi-9000-pu-b0-jf-b0-46.ucode", 670, true,
+      true },
+    { 0x24fd, FAMILY_8000, "Intel Wireless-AC 8265", "system/firmware/iwlwifi-8265-36.ucode", 0, false, false },
+    { 0x24f3, FAMILY_8000, "Intel Wireless-AC 8260", "system/firmware/iwlwifi-8000C-36.ucode", 0, false, false },
+    { 0x08b1, FAMILY_7000, "Intel Wireless 7260", "system/firmware/iwlwifi-7260-17.ucode", 0, false, false },
+    { 0x08b2, FAMILY_7000, "Intel Wireless 7260", "system/firmware/iwlwifi-7260-17.ucode", 0, false, false },
+    { 0x08b3, FAMILY_7000, "Intel Wireless 3160", "system/firmware/iwlwifi-3160-17.ucode", 0, false, false },
+    { 0x08b4, FAMILY_7000, "Intel Wireless 3160", "system/firmware/iwlwifi-3160-17.ucode", 0, false, false },
+    { 0x095a, FAMILY_7000, "Intel Wireless 7265", "system/firmware/iwlwifi-7265-17.ucode", 0, false, false },
+    { 0x095b, FAMILY_7000, "Intel Wireless 7265", "system/firmware/iwlwifi-7265-17.ucode", 0, false, false },
+    { 0x3165, FAMILY_7000, "Intel Wireless 3165", "system/firmware/iwlwifi-7265D-29.ucode", 0, false, false },
+    { 0x3166, FAMILY_7000, "Intel Wireless 3165", "system/firmware/iwlwifi-7265D-29.ucode", 0, false, false },
+    { 0x24fb, FAMILY_7000, "Intel Wireless 3168", "system/firmware/iwlwifi-3168-29.ucode", 0, false, false },
+    { 0x272b, FAMILY_OLD, "Intel Wi-Fi 7 BE200", 0, 0, false, false },
 };
 
 struct section {
@@ -346,6 +359,41 @@ static uint32_t le32(const uint8_t *p)
     return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
 }
 
+static uint32_t fw_phy_sku;
+static uint32_t fw_calib[2][2];
+static bool fw_has_calib[2];
+static uint32_t fw_api[4];
+static uint32_t fw_capa[4];
+static uint32_t fw_paging;
+static uint32_t fw_scan_channels;
+
+static bool fw_capable(int bit)
+{
+    return (fw_capa[bit / 32] >> (bit % 32)) & 1;
+}
+
+static void parse_extras(uint32_t type, const uint8_t *value, uint32_t length)
+{
+    if (type == 22 && length >= 12) {
+        uint32_t image = le32(value);
+        if (image <= 1) {
+            fw_calib[image][0] = le32(value + 4);
+            fw_calib[image][1] = le32(value + 8);
+            fw_has_calib[image] = true;
+        }
+    } else if (type == 23 && length >= 4) {
+        fw_phy_sku = le32(value);
+    } else if (type == 29 && length >= 8 && le32(value) < 4) {
+        fw_api[le32(value)] = le32(value + 4);
+    } else if (type == 30 && length >= 8 && le32(value) < 4) {
+        fw_capa[le32(value)] = le32(value + 4);
+    } else if (type == 31 && length >= 4) {
+        fw_scan_channels = le32(value);
+    } else if (type == 32 && length >= 4) {
+        fw_paging = le32(value);
+    }
+}
+
 static bool parse_firmware(const uint8_t *data, size_t size, char *version, size_t version_size, uint32_t wanted,
                            bool need_iml)
 {
@@ -373,6 +421,8 @@ static bool parse_firmware(const uint8_t *data, size_t size, char *version, size
         } else if (type == TLV_IML) {
             iml = value;
             iml_length = length;
+        } else {
+            parse_extras(type, value, length);
         }
         offset += 8 + ((length + 3) & ~3u);
     }
@@ -755,7 +805,7 @@ static void report_crash(void)
         return;
     crash_reported = true;
     uint32_t lmac_id = 0, lmac_pc = 0, lmac_data = 0, umac_id = 0, umac_data = 0;
-    if (lmac_error_table >= 0x400000 && lmac_error_table < 0x800000) {
+    if (lmac_error_table >= 0x400000 && lmac_error_table < 0x1000000) {
         lmac_id = read_sram(lmac_error_table + 4);
         lmac_pc = read_sram(lmac_error_table + 20);
         lmac_data = read_sram(lmac_error_table + 28);
@@ -1105,6 +1155,8 @@ static void handle_tx_response(const uint8_t *payload, size_t length, uint16_t s
     tx_read_index[slot] = (int)(le32(payload + 0x24 + 4 * count) & 0xff);
 }
 
+static void handle_mpdu_mq(const uint8_t *payload, size_t length);
+
 static void handle_packet(const uint8_t *packet, size_t payload_length)
 {
     uint8_t command = packet[4];
@@ -1123,7 +1175,7 @@ static void handle_packet(const uint8_t *packet, size_t payload_length)
         alive_status = payload_length >= 2 ? le16(payload) : 0;
         if (payload_length >= 68) {
             lmac_error_table = le32(payload + 20);
-            umac_error_table = le32(payload + 64);
+            umac_error_table = le32(payload + 0x3c);
         }
         break;
     case 0x02:
@@ -1144,7 +1196,10 @@ static void handle_packet(const uint8_t *packet, size_t payload_length)
         }
         break;
     case 0xc1:
-        handle_mpdu(payload, payload_length);
+        if (chip->family == FAMILY_9000)
+            handle_mpdu_mq(payload, payload_length);
+        else
+            handle_mpdu(payload, payload_length);
         break;
     case 0x1c:
         handle_tx_response(payload, payload_length, sequence);
@@ -1159,6 +1214,7 @@ static void handle_packet(const uint8_t *packet, size_t payload_length)
             te_started = true;
         break;
     case 0x0f:
+    case 0x6d:
         if (sequence & 0x8000) {
             scan_done = true;
             scanning = false;
@@ -1169,8 +1225,146 @@ static void handle_packet(const uint8_t *packet, size_t payload_length)
     }
 }
 
+#define MQ_RBDS 512
+
+static struct dma mq_free;
+static struct dma mq_used;
+static struct dma mq_status;
+static struct dma mq_buffers[MQ_RBDS];
+static int mq_read;
+static int mq_write;
+static uint8_t mq_frame[4200];
+
+static void handle_mpdu(const uint8_t *payload, size_t length);
+
+static void handle_mpdu_mq(const uint8_t *payload, size_t length)
+{
+    if (length < 0x30)
+        return;
+    size_t mpdu = le16(payload);
+    uint8_t flags1 = payload[2];
+    uint8_t flags2 = payload[3];
+    uint32_t status = le32(payload + 0x0c);
+    size_t header = (size_t)(flags2 & 0x1f) * 2;
+    if (0x30 + mpdu > length || mpdu < 24 || mpdu + 8 > sizeof(mq_frame))
+        return;
+    const uint8_t *frame = payload + 0x30;
+    size_t mic = (size_t)((flags1 >> 4) & 15) << 1;
+    size_t total = mpdu;
+    uint16_t control = le16(frame);
+    bool protected_frame = (control & 0x4000) != 0 && ((status >> 8) & 7) != 0;
+    uint8_t *out = mq_frame + 4;
+    if (flags2 & 0x20) {
+        size_t before = header + (protected_frame ? 8 : 0);
+        if (before > total || total < 2)
+            return;
+        memcpy(out, frame, before);
+        memcpy(out + before, frame + before + 2, total - before - 2);
+        total -= 2;
+    } else {
+        memcpy(out, frame, total);
+    }
+    if (total > mic + 24)
+        total -= mic;
+    if ((flags2 & 0x40) && (control & 0x0080) && header >= 26) {
+        out[24] &= 0x7f;
+        for (int i = 0; i < 3; i++) {
+            uint8_t t = out[16 + i];
+            out[16 + i] = out[21 - i];
+            out[21 - i] = t;
+        }
+    }
+    if (protected_frame)
+        total += 8;
+    put16(mq_frame, (uint16_t)total);
+    put16(mq_frame + 2, 0);
+    if (protected_frame)
+        memset(out + total - 8, 0, 8);
+    put32(out + total, status);
+    memset(rx_phy, 0, sizeof(rx_phy));
+    put32(rx_phy + 4, le32(payload + 0x24));
+    put16(rx_phy + 0x16, payload[0x22]);
+    put32(rx_phy + 0x1c, (uint32_t)payload[0x20] | (uint32_t)payload[0x21] << 8);
+    rx_phy_valid = true;
+    handle_mpdu(mq_frame, 4 + total + 4);
+}
+
+static void rx_poll_mq(void)
+{
+    volatile uint16_t *closed = mq_status.virt;
+    int count = (closed[0] & 0xfff) & (MQ_RBDS - 1);
+    bool moved = false;
+    uint32_t *used = mq_used.virt;
+    uint64_t *free_ring = mq_free.virt;
+    while (mq_read != count) {
+        int vid = (int)(used[mq_read] & 0xfff);
+        if (vid >= 1 && vid <= MQ_RBDS) {
+            const uint8_t *rb = mq_buffers[vid - 1].virt;
+            size_t offset = 0;
+            while (offset + 8 < PAGE_SIZE) {
+                uint32_t flags = le32(rb + offset);
+                if (flags == 0x55550000)
+                    break;
+                size_t size = flags & 0x3fff;
+                if (size + 4 < 8 || offset + 4 + size > PAGE_SIZE)
+                    break;
+                handle_packet(rb + offset, size - 4);
+                offset += (size + 4 + 63) & ~(size_t)63;
+            }
+            free_ring[mq_write] = (mq_buffers[vid - 1].phys & ~0xfffull) | (uint64_t)vid;
+            mq_write = (mq_write + 1) & (MQ_RBDS - 1);
+        }
+        mq_read = (mq_read + 1) & (MQ_RBDS - 1);
+        moved = true;
+    }
+    if (moved)
+        write32(0x1c80, (uint32_t)mq_write & ~7u);
+}
+
+static bool setup_rx_mq(void)
+{
+    if (!alloc_once(&mq_free, MQ_RBDS * 8) || !alloc_once(&mq_used, MQ_RBDS * 4) || !alloc_once(&mq_status, PAGE_SIZE))
+        return false;
+    uint64_t *free_ring = mq_free.virt;
+    for (int i = 0; i < MQ_RBDS; i++) {
+        if (!alloc_once(&mq_buffers[i], PAGE_SIZE))
+            return false;
+        free_ring[i] = (mq_buffers[i].phys & ~0xfffull) | (uint64_t)(i + 1);
+    }
+    memset(mq_used.virt, 0, MQ_RBDS * 4);
+    memset(mq_status.virt, 0, PAGE_SIZE);
+    mq_read = 0;
+    mq_write = MQ_RBDS - 1;
+    if (!grab_access()) {
+        release_access();
+        return false;
+    }
+    release_access();
+    write_prph_old(0xa09820, 0);
+    write_prph_old(0xa0980c, 0);
+    write_prph_old(0xa08000, (uint32_t)mq_free.phys);
+    write_prph_old(0xa08004, (uint32_t)(mq_free.phys >> 32));
+    write_prph_old(0xa08100, (uint32_t)mq_used.phys);
+    write_prph_old(0xa08104, (uint32_t)(mq_used.phys >> 32));
+    write_prph_old(0xa08200, (uint32_t)mq_status.phys);
+    write_prph_old(0xa08204, (uint32_t)(mq_status.phys >> 32));
+    write_prph_old(0xa08080, 0);
+    write_prph_old(0xa080c0, 0);
+    write_prph_old(0xa08180, 0);
+    write_prph_old(0xa09820, 0x87940000);
+    write_prph_old(0xa09800, chip->integrated ? 0x03 : 0x13);
+    write_prph_old(0xa0980c, 0x00010001);
+    *(volatile uint8_t *)(regs + 0x004) = 0x40;
+    write32(0x1c80, (uint32_t)mq_write & ~7u);
+    return true;
+}
+
 static void rx_poll(void)
 {
+    if (chip->family == FAMILY_9000) {
+        rx_poll_mq();
+        return;
+    }
     volatile uint16_t *closed = rx_status.virt;
     int count = closed[0] & 0xfff;
     bool moved = false;
@@ -1375,16 +1569,54 @@ static void stop_device(void)
             write32(0x1d00 + 0x20u * (uint32_t)channel, 0);
         for (int waited = 0; waited < 5000 && (read32(FH_TSSR_TX_STATUS) & 0x00ff0000) != 0x00ff0000; waited += 10)
             delay_us(10);
-        write32(FH_RCSR_CONFIG, 0);
-        for (int waited = 0; waited < 1000 && !(read32(0x1c44) & 0x01000000); waited += 10)
-            delay_us(10);
+        if (chip->family != FAMILY_9000) {
+            write32(FH_RCSR_CONFIG, 0);
+            for (int waited = 0; waited < 1000 && !(read32(0x1c44) & 0x01000000); waited += 10)
+                delay_us(10);
+        }
     }
     release_access();
+    if (chip->family == FAMILY_9000) {
+        write_prph_old(0xa09820, 0);
+        uint32_t idle = 0;
+        for (int waited = 0; waited < 1000; waited += 10) {
+            if (read_prph(0xa09808, &idle) && (idle & 0x80000000u))
+                break;
+            delay_us(10);
+        }
+    }
     set_bits(0x020, 0x200);
     poll(0x020, 0x100, 0x100, 100);
     set_bits(0x020, 0x80);
     delay_us(6000);
     clear_bits(CSR_GP_CNTRL, GP_INIT_DONE);
+}
+
+static void apm_7000(void)
+{
+    if (chip->device >= 0x08b1 && chip->device <= 0x08b4) {
+        uint32_t clock = 0;
+        read_prph(0xa04068, &clock);
+        read_prph(0xa04068, &clock);
+        write_prph_old(0xa04068, clock | 0x8);
+        read_prph(0xa04068, &clock);
+        read_prph(0xa04068, &clock);
+    }
+    write_prph_old(0x3004, 0x200);
+    delay_us(20);
+    uint32_t value = 0;
+    if (read_prph(0x3010, &value))
+        write_prph_old(0x3010, value | 0x800);
+    write_prph_old(0x301c, 0x10000000);
+    if (read_prph(0x300c, &value))
+        write_prph_old(0x300c, value & ~0x03000000u);
+    uint32_t sku = fw_phy_sku;
+    uint32_t config = read32(CSR_HW_IF_CONFIG);
+    config = (config & ~0xff0fu) | (hw_rev & 0xf) | (sku & 3) << 10 | ((sku >> 2) & 3) << 14 | ((sku >> 4) & 3) << 12 |
+             0x200;
+    write32(CSR_HW_IF_CONFIG, config);
+    if (read_prph(0x300c, &value))
+        write_prph_old(0x300c, value | 0x00400000);
 }
 
 static bool load_image(uint32_t tlv, const struct pci_device *dev, char *step, size_t step_size)
@@ -1414,12 +1646,21 @@ static bool load_image(uint32_t tlv, const struct pci_device *dev, char *step, s
     }
     write32(CSR_UCODE_DRV_GP1_CLR, 0x2);
     write32(CSR_UCODE_DRV_GP1_CLR, 0x4);
+    if (chip->family == FAMILY_7000) {
+        set_bits(CSR_GIO_CHICKEN_BITS, 0x20000000);
+        set_bits(0x03c, 0x2);
+    }
     if (!power_up()) {
         format(step, step_size, "the chip did not power up");
         return false;
     }
+    if (chip->family == FAMILY_7000)
+        apm_7000();
+    if (chip->family == FAMILY_9000)
+        write_prph_old(0xa05c00, 0x01000000);
     set_bits(CSR_MAC_SHADOW_REG_CTRL, 0x800fffff);
-    if (!alloc_once(&chunk_buffer, FH_CHUNK_MAX) || !setup_rx() || !setup_tx()) {
+    bool rx_ready = chip->family == FAMILY_9000 ? setup_rx_mq() : setup_rx();
+    if (!alloc_once(&chunk_buffer, FH_CHUNK_MAX) || !rx_ready || !setup_tx()) {
         format(step, step_size, "not enough memory");
         return false;
     }
@@ -1427,15 +1668,30 @@ static bool load_image(uint32_t tlv, const struct pci_device *dev, char *step, s
     write32(CSR_INT, 0xffffffff);
     write32(CSR_FH_INT_STATUS, 0xffffffff);
     write32(CSR_INT_MASK, INT_FH_TX);
-    write_prph_old(WFPM_GP2, 0x01010101);
-    write_prph_old(RELEASE_CPU_RESET, 1u << 24);
-    int index = 0;
-    if (!load_cpu(1, &index) || !load_cpu(2, &index)) {
-        format(step, step_size, "firmware copy failed at section %d: %s", failed_section + 1, load_error);
-        return false;
+    if (chip->family == FAMILY_7000) {
+        for (int i = 0; i < section_count; i++) {
+            if (sections[i].offset == SECTION_CPU_SEPARATOR || sections[i].offset == SECTION_PAGING_SEPARATOR)
+                break;
+            failed_section = i;
+            if (!load_section(&sections[i])) {
+                format(step, step_size, "firmware copy failed at section %d: %s", failed_section + 1, load_error);
+                return false;
+            }
+        }
+        alive_seen = false;
+        write32(CSR_INT_MASK, INT_ALIVE | INT_SW_ERR | INT_HW_ERR);
+        write32(0x020, 0);
+    } else {
+        write_prph_old(WFPM_GP2, 0x01010101);
+        write_prph_old(RELEASE_CPU_RESET, 1u << 24);
+        int index = 0;
+        if (!load_cpu(1, &index) || !load_cpu(2, &index)) {
+            format(step, step_size, "firmware copy failed at section %d: %s", failed_section + 1, load_error);
+            return false;
+        }
+        alive_seen = false;
+        write32(CSR_INT_MASK, INT_ALIVE | INT_SW_ERR | INT_HW_ERR);
     }
-    alive_seen = false;
-    write32(CSR_INT_MASK, INT_ALIVE | INT_SW_ERR | INT_HW_ERR);
     uint32_t cause = 0;
     for (int waited = 0; waited < 2000000 && !(cause & (INT_ALIVE | INT_SW_ERR)); waited += 100) {
         cause = read32(CSR_INT);
@@ -1459,8 +1715,49 @@ static bool load_image(uint32_t tlv, const struct pci_device *dev, char *step, s
     return true;
 }
 
+static bool valid_mac(const uint8_t *mac)
+{
+    bool zero = !(mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5]);
+    bool ones = (mac[0] & mac[1] & mac[2] & mac[3] & mac[4] & mac[5]) == 0xff;
+    return !zero && !ones && !(mac[0] & 1);
+}
+
+static bool read_mac_csr(void)
+{
+    uint32_t pairs[2][2] = { { read32(0x388), read32(0x38c) }, { read32(0x380), read32(0x384) } };
+    for (int k = 0; k < 2; k++) {
+        uint32_t a0 = pairs[k][0], a1 = pairs[k][1];
+        uint8_t mac[6] = { (uint8_t)(a0 >> 24), (uint8_t)(a0 >> 16), (uint8_t)(a0 >> 8),
+                           (uint8_t)a0,         (uint8_t)(a1 >> 8),  (uint8_t)a1 };
+        if (valid_mac(mac)) {
+            memcpy(mac_address, mac, 6);
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool read_mac_hw_section(void)
+{
+    uint8_t request[8] = { 0, 0, 0, 0, 0, 0, 0, 8 };
+    static uint8_t reply[2056];
+    int length = send_command(0, 0x88, request, sizeof(request), reply, sizeof(reply), 500);
+    if (length < 8 + 0x30 || le16(reply + 6) != 0)
+        return false;
+    const uint8_t *b = reply + 8 + 0x2a;
+    uint8_t mac[6] = { b[1], b[0], b[3], b[2], b[5], b[4] };
+    if (!valid_mac(mac))
+        return false;
+    memcpy(mac_address, mac, 6);
+    return true;
+}
+
 static bool read_mac(void)
 {
+    if (chip->family == FAMILY_9000)
+        return read_mac_csr();
+    if (chip->family == FAMILY_7000)
+        return read_mac_hw_section();
     uint8_t request[8] = { 0, 0, 11, 0, 0, 0, 0, 8 };
     uint8_t reply[2056];
     int length = send_command(0, 0x88, request, sizeof(request), reply, sizeof(reply), 500);
@@ -1490,18 +1787,54 @@ static bool command_ok(const char *name, char *step, size_t step_size, int lengt
     return false;
 }
 
+static uint32_t tx_mask(void)
+{
+    uint32_t mask = fw_phy_sku ? (fw_phy_sku >> 16) & 0xf : 3;
+    return mask ? mask : 1;
+}
+
+static uint32_t rx_mask(void)
+{
+    uint32_t mask = fw_phy_sku ? (fw_phy_sku >> 20) & 0xf : 3;
+    return mask ? mask : 1;
+}
+
+static bool two_streams(void)
+{
+    return (tx_mask() & 3) == 3;
+}
+
 static bool send_phy_config(bool init)
 {
     uint8_t phy[12];
-    put32(phy, 0x00330018);
-    put32(phy + 4, init ? 0x1b8e00dbu : 0x088e10dbu);
-    put32(phy + 8, init ? 0 : 0x0b02909bu);
+    uint32_t sku = fw_phy_sku ? fw_phy_sku : 0x00330018;
+    if (chip->shared_clock)
+        sku |= 0x80000000u;
+    put32(phy, sku);
+    int image = init ? 1 : 0;
+    if (fw_has_calib[image]) {
+        put32(phy + 4, fw_calib[image][0]);
+        put32(phy + 8, fw_calib[image][1]);
+    } else {
+        put32(phy + 4, init ? 0x1b8e00dbu : 0x088e10dbu);
+        put32(phy + 8, init ? 0 : 0x0b02909bu);
+    }
     return send_command(0, 0x6a, phy, sizeof(phy), 0, 0, 500) >= 0;
+}
+
+static void send_coex(void)
+{
+    uint8_t coex[8];
+    put32(coex, 1);
+    put32(coex + 4, 0x15);
+    send_command(0, 0x9b, coex, sizeof(coex), 0, 0, 500);
 }
 
 static bool run_calibration(char *step, size_t step_size)
 {
-    uint8_t antennas[4] = { 3, 0, 0, 0 };
+    uint8_t antennas[4] = { (uint8_t)tx_mask(), 0, 0, 0 };
+    if (chip->family == FAMILY_7000)
+        send_coex();
     if (!read_mac()) {
         format(step, step_size, "could not read the Wi-Fi address");
         return false;
@@ -1592,8 +1925,8 @@ static bool send_phy_db(char *step, size_t step_size)
 
 static bool configure_runtime(char *step, size_t step_size)
 {
-    uint8_t antennas[4] = { 3, 0, 0, 0 };
-    if (!send_paging(step, step_size) ||
+    uint8_t antennas[4] = { (uint8_t)tx_mask(), 0, 0, 0 };
+    if ((fw_paging && !send_paging(step, step_size)) ||
         !command_ok("antenna setup", step, step_size, send_command(0, 0x98, antennas, 4, 0, 0, 500)) ||
         !send_phy_db(step, step_size))
         return false;
@@ -1601,10 +1934,13 @@ static bool configure_runtime(char *step, size_t step_size)
         format(step, step_size, "radio setup got no answer %s", last_error);
         return false;
     }
-    uint8_t coex[8];
-    put32(coex, 1);
-    put32(coex + 4, 0x15);
-    send_command(0, 0x9b, coex, sizeof(coex), 0, 0, 500);
+    send_coex();
+    if (chip->family == FAMILY_9000) {
+        uint8_t soc[8];
+        put32(soc, chip->integrated ? 0 : 1);
+        put32(soc + 4, chip->latency);
+        send_command(2, 0x01, soc, sizeof(soc), 0, 0, 500);
+    }
     uint8_t dqa[4] = { 0, 0, 0, 0 };
     if (!command_ok("queue mode", step, step_size, send_command(5, 0x00, dqa, sizeof(dqa), 0, 0, 500)))
         return false;
@@ -1620,25 +1956,28 @@ static bool configure_runtime(char *step, size_t step_size)
     station[0x23] = 4;
     put32(station + 0x28, 2);
     uint8_t reply[8];
-    int length = send_command(0, 0x18, station, sizeof(station), reply, sizeof(reply), 500);
+    size_t station_size = chip->family == FAMILY_7000 ? 0x2c : sizeof(station);
+    int length = send_command(0, 0x18, station, station_size, reply, sizeof(reply), 500);
     if (!command_ok("scan station", step, step_size, length))
         return false;
     uint8_t power[4] = { 0, 0, 0, 0 };
     send_command(0, 0x77, power, sizeof(power), 0, 0, 500);
-    uint8_t mcc[28];
-    memset(mcc, 0, sizeof(mcc));
-    put16(mcc, 0x5a5a);
-    mcc[2] = 0x10;
-    uint8_t mcc_reply[256];
-    if (!command_ok("region setup", step, step_size,
-                    send_command(0, 0xc8, mcc, sizeof(mcc), mcc_reply, sizeof(mcc_reply), 1000)))
-        return false;
-    kprintf("wifi: region %c%c\n", mcc_reply[5] ? mcc_reply[5] : '0', mcc_reply[4] ? mcc_reply[4] : '0');
+    if (fw_capable(1)) {
+        uint8_t mcc[28];
+        memset(mcc, 0, sizeof(mcc));
+        put16(mcc, 0x5a5a);
+        mcc[2] = 0x10;
+        uint8_t mcc_reply[256];
+        if (!command_ok("region setup", step, step_size,
+                        send_command(0, 0xc8, mcc, sizeof(mcc), mcc_reply, sizeof(mcc_reply), 1000)))
+            return false;
+        kprintf("wifi: region %c%c\n", mcc_reply[5] ? mcc_reply[5] : '0', mcc_reply[4] ? mcc_reply[4] : '0');
+    }
     uint8_t config[36 + SCAN_CHANNELS];
     memset(config, 0, sizeof(config));
     put32(config, 0x0002ef09u | (uint32_t)sizeof(scan_channels) << 26);
-    put32(config + 4, 3);
-    put32(config + 8, 3);
+    put32(config + 4, tx_mask());
+    put32(config + 8, rx_mask());
     put32(config + 12, 0x0fff0fff);
     config[0x18] = 10;
     config[0x19] = 110;
@@ -1648,7 +1987,8 @@ static bool configure_runtime(char *step, size_t step_size)
     config[0x22] = 1;
     config[0x23] = 0x0f;
     memcpy(config + 0x24, scan_channels, sizeof(scan_channels));
-    if (!command_ok("scan setup", step, step_size, send_command(1, 0x0c, config, sizeof(config), 0, 0, 500)))
+    if (fw_capable(2) &&
+        !command_ok("scan setup", step, step_size, send_command(1, 0x0c, config, sizeof(config), 0, 0, 500)))
         return false;
     uint8_t context[148];
     memset(context, 0, sizeof(context));
@@ -1670,15 +2010,33 @@ static bool configure_runtime(char *step, size_t step_size)
     return command_ok("interface setup", step, step_size, send_command(0, 0x28, context, sizeof(context), 0, 0, 500));
 }
 
+static const char *pick_firmware(void)
+{
+    if ((chip->device == 0x095a || chip->device == 0x095b) && (hw_rev & 0xfff0) == 0x210)
+        return "system/firmware/iwlwifi-7265D-29.ucode";
+    if (chip->family == FAMILY_9000) {
+        uint32_t mac = (hw_rev & 0xfff0) >> 4;
+        if (mac == 0x31)
+            return "system/firmware/iwlwifi-9000-pu-b0-jf-b0-46.ucode";
+        if (mac == 0x32)
+            return "system/firmware/iwlwifi-9260-th-b0-jf-b0-46.ucode";
+    }
+    return chip->firmware;
+}
+
+static void clear_persistence(void)
+{
+    uint32_t hpm = 0;
+    if (!read_prph(0xa03440, &hpm) || hpm == 0xffffffffu || (hpm & ~0xfu) == 0xa5a5a5a0u || !(hpm & 0x1000))
+        return;
+    uint32_t wfpm = 0;
+    if (read_prph(0xa04ce0, &wfpm) && (wfpm & 0x1000))
+        return;
+    write_prph_old(0xa03440, hpm & ~0x1000u);
+}
+
 static void boot_8000(const struct pci_device *dev)
 {
-    struct file_node *file = fs_find(chip->firmware);
-    if (!file) {
-        wifi_set_state(WIFI_FAILED, "%s found, but its firmware file is missing", chip->name);
-        return;
-    }
-    fw_data = file->data;
-    fw_size = file->size;
     running_8000 = false;
     last_error[0] = 0;
     crash_reported = false;
@@ -1689,6 +2047,23 @@ static void boot_8000(const struct pci_device *dev)
         return;
     }
     hw_rev = read32(CSR_HW_REV);
+    const char *firmware = pick_firmware();
+    struct file_node *file = firmware ? fs_find(firmware) : 0;
+    if (!file) {
+        wifi_set_state(WIFI_FAILED, "%s found, but its firmware file is missing", chip->name);
+        return;
+    }
+    fw_data = file->data;
+    fw_size = file->size;
+    memset(fw_capa, 0, sizeof(fw_capa));
+    memset(fw_api, 0, sizeof(fw_api));
+    memset(fw_has_calib, 0, sizeof(fw_has_calib));
+    fw_phy_sku = 0;
+    fw_paging = 0;
+    fw_scan_channels = 0;
+    kprintf("wifi: %s hardware revision %x, firmware %s\n", chip->name, hw_rev, firmware + 16);
+    if (chip->family == FAMILY_9000)
+        clear_persistence();
     char step[112];
     wifi_set_state(WIFI_STARTING, "Starting %s: calibration firmware", chip->name);
     if (!load_image(TLV_SEC_INIT, dev, step, sizeof(step))) {
@@ -1713,31 +2088,9 @@ static void boot_8000(const struct pci_device *dev)
     wifi_set_state(WIFI_READY, "%s is ready. Press Scan to look for networks.", chip->name);
 }
 
-int iwl8000_scan(void)
+static void build_probe(uint8_t *request, size_t header_at)
 {
-    if (!running_8000)
-        return -1;
-    static uint8_t request[0x694];
-    memset(request, 0, sizeof(request));
-    put32(request + 0x08, 6);
-    put16(request + 0x0c, 0x2004);
-    request[0x10] = 10;
-    request[0x11] = 110;
-    request[0x12] = 44;
-    request[0x13] = 2;
-    request[0x14] = 10;
-    put16(request + 0x16, 300);
-    put32(request + 0x28, 6);
-    request[0x2c] = 0;
-    request[0x2d] = (uint8_t)sizeof(scan_channels);
-    for (size_t i = 0; i < sizeof(scan_channels); i++) {
-        uint8_t *entry = request + 0x30 + i * 8;
-        put32(entry, 1);
-        entry[4] = scan_channels[i];
-        entry[5] = 1;
-    }
-    request[0x1d2] = 1;
-    uint8_t *buffer = request + 0x1ec;
+    uint8_t *buffer = request + header_at + 16;
     static const uint8_t broadcast[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
     buffer[0] = 0x40;
     memcpy(buffer + 4, broadcast, 6);
@@ -1748,20 +2101,106 @@ int iwl8000_scan(void)
     static const uint8_t high_band[] = { 0x01, 0x08, 0x0c, 0x12, 0x18, 0x24, 0x30, 0x48, 0x60, 0x6c };
     memcpy(buffer + 26, low_band, sizeof(low_band));
     memcpy(buffer + 26 + sizeof(low_band), high_band, sizeof(high_band));
-    put16(request + 0x1dc, 0);
-    put16(request + 0x1de, 26);
-    put16(request + 0x1e0, 26);
-    put16(request + 0x1e2, (uint16_t)sizeof(low_band));
-    put16(request + 0x1e4, (uint16_t)(26 + sizeof(low_band)));
-    put16(request + 0x1e6, (uint16_t)sizeof(high_band));
-    put16(request + 0x1e8, (uint16_t)(26 + sizeof(low_band) + sizeof(high_band)));
-    put16(request + 0x1ea, 0);
+    uint8_t *h = request + header_at;
+    put16(h + 0, 0);
+    put16(h + 2, 26);
+    put16(h + 4, 26);
+    put16(h + 6, (uint16_t)sizeof(low_band));
+    put16(h + 8, (uint16_t)(26 + sizeof(low_band)));
+    put16(h + 10, (uint16_t)sizeof(high_band));
+    put16(h + 12, (uint16_t)(26 + sizeof(low_band) + sizeof(high_band)));
+    put16(h + 14, 0);
+}
+
+static int scan_umac(uint8_t *request, size_t *size)
+{
+    bool v8 = chip->family == FAMILY_9000;
+    *size = v8 ? 0x698 : 0x694;
+    memset(request, 0, *size);
+    put32(request + 0x08, 6);
+    put16(request + 0x0c, 0x2004);
+    request[0x10] = 10;
+    if (v8) {
+        request[0x13] = 2;
+        request[0x14] = 10;
+        request[0x15] = 0x02;
+        put16(request + 0x16, 300);
+        put32(request + 0x28, 6);
+        request[0x2c] = 110;
+    } else {
+        request[0x11] = 110;
+        request[0x12] = 44;
+        request[0x13] = 2;
+        request[0x14] = 10;
+        put16(request + 0x16, 300);
+        put32(request + 0x28, 6);
+    }
+    size_t channels_at = v8 ? 0x30 : 0x2c;
+    request[channels_at] = 0;
+    request[channels_at + 1] = (uint8_t)sizeof(scan_channels);
+    for (size_t i = 0; i < sizeof(scan_channels); i++) {
+        uint8_t *entry = request + channels_at + 4 + i * 8;
+        put32(entry, 1);
+        entry[4] = scan_channels[i];
+        entry[5] = 1;
+    }
+    size_t tail = v8 ? 0x1d4 : 0x1d0;
+    request[tail + 2] = 1;
+    build_probe(request, tail + 0x0c);
+    return 1;
+}
+
+static int scan_lmac(uint8_t *request, size_t *size)
+{
+    *size = 0x6ec;
+    memset(request, 0, *size);
+    uint32_t ant = rx_mask();
+    request[0x04] = (uint8_t)sizeof(scan_channels);
+    request[0x05] = 10;
+    request[0x06] = 110;
+    request[0x07] = 44;
+    request[0x08] = 90;
+    put16(request + 0x0a, (uint16_t)((ant << 1) | (ant << 7) | (ant << 4) | 1));
+    put32(request + 0x0c, 0x81);
+    put32(request + 0x18, 1);
+    put32(request + 0x1c, 0x44);
+    put32(request + 0x20, 0x3000);
+    put32(request + 0x24, 0x420a);
+    request[0x28] = 1;
+    put32(request + 0x2c, 0x3000);
+    put32(request + 0x30, 0x400d);
+    request[0x34] = 1;
+    put32(request + 0x2e0, 6);
+    put32(request + 0x2e4, 1);
+    request[0x2ee] = 1;
+    request[0x2ef] = 1;
+    for (size_t i = 0; i < sizeof(scan_channels); i++) {
+        uint8_t *entry = request + 0x2fc + i * 0x0c;
+        put32(entry, 0x10000002);
+        put16(entry + 4, scan_channels[i]);
+        put16(entry + 6, 1);
+    }
+    build_probe(request, 0x4dc);
+    return 0;
+}
+
+int iwl8000_scan(void)
+{
+    if (!running_8000)
+        return -1;
+    static uint8_t request[0x700];
+    size_t size = 0;
+    bool umac = fw_capable(2);
+    if (umac)
+        scan_umac(request, &size);
+    else
+        scan_lmac(request, &size);
     scan_done = false;
     scanning = true;
     rx_phy_valid = false;
     last_error[0] = 0;
     iwl_busy = true;
-    int sent = send_command(1, 0x0d, request, sizeof(request), 0, 0, 1000);
+    int sent = umac ? send_command(1, 0x0d, request, size, 0, 0, 1000) : send_command(0, 0x51, request, size, 0, 0, 1000);
     iwl_busy = false;
     if (sent < 0) {
         scanning = false;
@@ -1970,10 +2409,10 @@ static int send_station(bool modify, uint8_t modify_mask, uint32_t queues, uint1
     if (aid && joined.ht) {
         flags_mask |= (0xfu << 19) | (7u << 23);
         uint32_t flags = (uint32_t)(joined.ampdu & 3) << 19 | (uint32_t)((joined.ampdu >> 2) & 7) << 23;
-        if (joined.streams >= 2)
+        if (joined.streams >= 2 && two_streams())
             flags |= 1u << 28;
         put32(station + 0x14, flags);
-        if (joined.wmm)
+        if (joined.wmm && chip->family != FAMILY_7000)
             station[0x2e] = 128;
     }
     put32(station + 0x18, flags_mask);
@@ -1982,7 +2421,8 @@ static int send_station(bool modify, uint8_t modify_mask, uint32_t queues, uint1
     put32(station + 0x28, queues);
     uint8_t reply[8];
     memset(reply, 0, sizeof(reply));
-    int length = send_command(0, 0x18, station, sizeof(station), reply, sizeof(reply), 500);
+    size_t station_size = chip->family == FAMILY_7000 ? 0x2c : sizeof(station);
+    int length = send_command(0, 0x18, station, station_size, reply, sizeof(reply), 500);
     if (length < 4)
         return -1;
     return (reply[0] == 1) ? 0 : -1;
@@ -2015,7 +2455,7 @@ static void send_rate_table(void)
     uint8_t table[88];
     memset(table, 0, sizeof(table));
     table[6] = 1;
-    table[7] = 3;
+    table[7] = (uint8_t)tx_mask();
     put16(table + 0x0c, 4000);
     table[0x0e] = 3;
     table[0x0f] = 63;
@@ -2024,7 +2464,7 @@ static void send_rate_table(void)
     if (joined.ht && assoc_id) {
         uint32_t sgi = (joined.ht_info & 0x20) ? 0x2000u : 0;
         int at = 0;
-        if (joined.streams >= 2) {
+        if (joined.streams >= 2 && two_streams()) {
             static const int mimo[4] = { 15, 14, 13, 12 };
             for (int i = 0; i < 4; i++)
                 put32(table + 0x14 + 4 * at++, 0x100u | 0xc000u | sgi | (uint32_t)mimo[i]);
@@ -2033,7 +2473,7 @@ static void send_rate_table(void)
             put32(table + 0x14 + 4 * at++, 0x100u | 0x4000u | sgi | (uint32_t)mcs);
         while (at < 16)
             put32(table + 0x14 + 4 * at++, rate_flags(high_band() ? 12 : 2));
-        table[5] = joined.streams >= 2 ? 4 : 0;
+        table[5] = joined.streams >= 2 && two_streams() ? 4 : 0;
     }
     send_command(0, 0x4e, table, sizeof(table), 0, 0, 500);
 }
@@ -2205,6 +2645,20 @@ static void install_group_key(void)
 
 static void send_time_quota(bool active)
 {
+    if (chip->family == FAMILY_9000)
+        return;
+    if (chip->family == FAMILY_7000) {
+        uint8_t old[48];
+        memset(old, 0, sizeof(old));
+        for (int i = 0; i < 4; i++)
+            put32(old + 12 * i, 0xffffffff);
+        if (active) {
+            put32(old, 0);
+            put32(old + 4, 128);
+        }
+        send_command(0, 0x2c, old, sizeof(old), 0, 0, 500);
+        return;
+    }
     uint8_t quota[64];
     memset(quota, 0xff, sizeof(quota));
     for (int i = 0; i < 4; i++) {
@@ -2315,7 +2769,7 @@ static void start_assoc(void)
         put16(ht + 2, 0x012c);
         ht[4] = 0x17;
         ht[5] = 0xff;
-        ht[6] = 0xff;
+        ht[6] = two_streams() ? 0xff : 0;
         length += 28;
     }
     assoc_status = -1;
@@ -2516,15 +2970,25 @@ int iwl8000_connect(const char *ssid, const char *password)
     joined = *best;
     str_copy(link_password, password, sizeof(link_password));
     wifi_set_state(WIFI_CONNECTING, "Connecting to %s on channel %d...", joined.ssid, joined.channel);
-    uint8_t phy[36];
+    uint8_t phy[40];
     memset(phy, 0, sizeof(phy));
     put32(phy + 4, phy_added ? 2 : 1);
-    phy[0x10] = high_band() ? 0 : 1;
-    phy[0x11] = (uint8_t)joined.channel;
-    put32(phy + 0x14, 3);
-    put32(phy + 0x18, 0x1406);
+    uint32_t rxchain = rx_mask() << 1 | 1u << 10 | 1u << 12;
+    size_t phy_size = 36;
+    if (chip->family == FAMILY_9000) {
+        put32(phy + 0x10, (uint32_t)joined.channel);
+        phy[0x14] = high_band() ? 0 : 1;
+        put32(phy + 0x18, tx_mask());
+        put32(phy + 0x1c, rxchain);
+        phy_size = 40;
+    } else {
+        phy[0x10] = high_band() ? 0 : 1;
+        phy[0x11] = (uint8_t)joined.channel;
+        put32(phy + 0x14, tx_mask());
+        put32(phy + 0x18, rxchain);
+    }
     last_error[0] = 0;
-    if (send_command(0, 0x08, phy, sizeof(phy), 0, 0, 500) < 0) {
+    if (send_command(0, 0x08, phy, phy_size, 0, 0, 500) < 0) {
         iwl_busy = false;
         wifi_set_state(WIFI_READY, "Could not tune the radio %s", last_error);
         return -1;
@@ -2631,6 +3095,11 @@ void iwl8000_poll(void)
     iwl_busy = false;
 }
 
+static bool gen1_family(void)
+{
+    return chip->family == FAMILY_8000 || chip->family == FAMILY_7000 || chip->family == FAMILY_9000;
+}
+
 bool iwl_probe(void)
 {
     uint32_t ids[sizeof(chips) / sizeof(chips[0])];
@@ -2644,7 +3113,8 @@ bool iwl_probe(void)
             chip = &chips[i];
     wifi_set_chip(chip->name);
     device_add("pci wifi: %s", chip->name);
-    if (chip->family != FAMILY_GEN3 && chip->family != FAMILY_8000) {
+    if (chip->family != FAMILY_GEN3 && chip->family != FAMILY_8000 && chip->family != FAMILY_7000 &&
+        chip->family != FAMILY_9000) {
         wifi_set_state(WIFI_UNSUPPORTED, "%s found. This chip is not supported yet.", chip->name);
         return true;
     }
@@ -2671,26 +3141,26 @@ void iwl_start(void)
 
 int iwl_scan(void)
 {
-    if (chip && chip->family == FAMILY_8000)
+    if (chip && gen1_family())
         return iwl8000_scan();
     return -1;
 }
 
 void iwl_poll(void)
 {
-    if (chip && chip->family == FAMILY_8000)
+    if (chip && gen1_family())
         iwl8000_poll();
 }
 
 int iwl_connect(const char *ssid, const char *password)
 {
-    if (chip && chip->family == FAMILY_8000)
+    if (chip && gen1_family())
         return iwl8000_connect(ssid, password);
     return -1;
 }
 
 void iwl_disconnect(void)
 {
-    if (chip && chip->family == FAMILY_8000)
+    if (chip && gen1_family())
         iwl8000_disconnect();
 }

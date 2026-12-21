@@ -15,7 +15,8 @@ LIBWEBP_TAG := v1.5.0
 QUICKJS_COMMIT := 6daaa0f12ac4614ffe81376f6f86cc962d4693e7
 FIRMWARE_URL := https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain
 WIFI_FIRMWARE := iwlwifi-ty-a0-gf-a0-89.ucode iwlwifi-so-a0-gf-a0-89.ucode iwlwifi-ty-a0-gf-a0.pnvm iwlwifi-so-a0-gf-a0.pnvm \
-	iwlwifi-8265-36.ucode iwlwifi-8000C-36.ucode
+	iwlwifi-8265-36.ucode iwlwifi-8000C-36.ucode iwlwifi-7260-17.ucode iwlwifi-3160-17.ucode iwlwifi-7265-17.ucode \
+	iwlwifi-7265D-29.ucode iwlwifi-3168-29.ucode iwlwifi-9260-th-b0-jf-b0-46.ucode iwlwifi-9000-pu-b0-jf-b0-46.ucode
 WIFI_FIRMWARE_FILES := $(addprefix firmware/,$(WIFI_FIRMWARE)) firmware/LICENCE.iwlwifi-firmware
 CA_BUNDLE := /etc/ssl/certs/ca-certificates.crt
 
