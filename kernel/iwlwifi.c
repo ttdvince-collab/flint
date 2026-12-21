@@ -731,7 +731,43 @@ static uint8_t *response_buffer;
 static size_t response_max;
 static size_t response_length;
 static bool response_ready;
-static char last_error[80];
+static char last_error[96];
+static uint32_t lmac_error_table;
+static uint32_t umac_error_table;
+static uint8_t last_group;
+static uint8_t last_command;
+static bool crash_reported;
+
+static uint32_t read_sram(uint32_t address)
+{
+    uint32_t value = 0;
+    if (grab_access()) {
+        write32(0x40c, address);
+        value = read32(0x41c);
+    }
+    release_access();
+    return value;
+}
+
+static void report_crash(void)
+{
+    if (crash_reported)
+        return;
+    crash_reported = true;
+    uint32_t lmac_id = 0, lmac_pc = 0, lmac_data = 0, umac_id = 0, umac_data = 0;
+    if (lmac_error_table >= 0x400000 && lmac_error_table < 0x800000) {
+        lmac_id = read_sram(lmac_error_table + 4);
+        lmac_pc = read_sram(lmac_error_table + 20);
+        lmac_data = read_sram(lmac_error_table + 28);
+    }
+    if (umac_error_table >= 0x400000 && umac_error_table < 0x1000000) {
+        umac_id = read_sram(umac_error_table + 4);
+        umac_data = read_sram(umac_error_table + 24);
+    }
+    format(last_error, sizeof(last_error), "firmware crashed on command %x/%x: lmac %x at %x data %x, umac %x data %x",
+           last_group, last_command, lmac_id, lmac_pc, lmac_data, umac_id, umac_data);
+    kprintf("wifi: %s (tables %x %x)\n", last_error, lmac_error_table, umac_error_table);
+}
 
 struct phy_entry {
     uint16_t type;
@@ -1032,6 +1068,10 @@ static void handle_packet(const uint8_t *packet, size_t payload_length)
     case 0x01:
         alive_seen = true;
         alive_status = payload_length >= 2 ? le16(payload) : 0;
+        if (payload_length >= 68) {
+            lmac_error_table = le32(payload + 20);
+            umac_error_table = le32(payload + 64);
+        }
         break;
     case 0x02:
         if (payload_length >= 8)
@@ -1118,6 +1158,8 @@ static int send_command(uint8_t group, uint8_t command, const void *payload, siz
         return -1;
     int index = cmd_write;
     int slot = index & (CMD_SLOTS - 1);
+    last_group = group;
+    last_command = command;
     uint8_t *buffer = (uint8_t *)cmd_buffers.virt + slot * CMD_SLOT_BYTES;
     uint64_t phys = cmd_buffers.phys + (uint64_t)slot * CMD_SLOT_BYTES;
     memset(buffer, 0, header);
@@ -1146,7 +1188,7 @@ static int send_command(uint8_t group, uint8_t command, const void *payload, siz
         if (response_ready)
             break;
         if (read32(CSR_INT) & INT_SW_ERR) {
-            format(last_error, sizeof(last_error), "the firmware crashed");
+            report_crash();
             break;
         }
         delay_us(100);
@@ -1161,8 +1203,10 @@ static bool wait_for(bool *flag, int timeout_ms)
         rx_poll();
         if (*flag)
             return true;
-        if (read32(CSR_INT) & INT_SW_ERR)
+        if (read32(CSR_INT) & INT_SW_ERR) {
+            report_crash();
             return false;
+        }
         delay_us(100);
     }
     return false;
@@ -1350,7 +1394,7 @@ static bool load_image(uint32_t tlv, const struct pci_device *dev, char *step, s
         return false;
     }
     if (!wait_for(&alive_seen, 2000) || alive_status != 0xcafe) {
-        format(step, step_size, "the firmware did not report in (status %x)", alive_status);
+        format(step, step_size, "the firmware did not report in (status %x) %s", alive_status, last_error);
         return false;
     }
     if (!start_scheduler()) {
@@ -1419,7 +1463,7 @@ static bool run_calibration(char *step, size_t step_size)
         return false;
     }
     if (!wait_for(&init_complete, 3000)) {
-        format(step, step_size, "calibration did not finish (%d results)", phy_count);
+        format(step, step_size, "calibration did not finish (%d results) %s", phy_count, last_error);
         return false;
     }
     kprintf("wifi: calibration done, %d results\n", phy_count);
@@ -1583,6 +1627,7 @@ static void boot_8000(const struct pci_device *dev)
     fw_size = file->size;
     running_8000 = false;
     last_error[0] = 0;
+    crash_reported = false;
     pci_write(dev, 0x04, pci_read(dev, 0x04) | 0x6);
     regs = pci_map_bar(dev, 0, 0x2000);
     if (!regs) {
@@ -2409,6 +2454,19 @@ void iwl8000_poll(void)
     if (!running_8000 || iwl_busy)
         return;
     iwl_busy = true;
+    if (read32(CSR_INT) & INT_SW_ERR) {
+        report_crash();
+        running_8000 = false;
+        connected_data = false;
+        link_state = LINK_IDLE;
+        if (net_attached) {
+            net_detach();
+            net_attached = false;
+        }
+        wifi_set_state(WIFI_FAILED, "%s", last_error);
+        iwl_busy = false;
+        return;
+    }
     bool was_scanning = !scan_done;
     rx_poll();
     if (was_scanning && scan_done)
