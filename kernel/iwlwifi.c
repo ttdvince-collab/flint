@@ -272,6 +272,7 @@ static bool poll(uint32_t offset, uint32_t mask, uint32_t want, int timeout_us)
 static bool grab_access(void)
 {
     set_bits(CSR_GP_CNTRL, GP_MAC_ACCESS_REQ);
+    delay_us(2);
     return poll(CSR_GP_CNTRL, GP_MAC_CLOCK_READY | GP_GOING_TO_SLEEP, GP_MAC_CLOCK_READY, 15000);
 }
 
@@ -600,7 +601,7 @@ static void boot_gen3(const struct pci_device *dev)
 
 static struct dma chunk_buffer;
 static struct dma legacy_rbd;
-static char load_error[96];
+static char load_error[128];
 static int failed_section = -1;
 
 static bool load_chunk(uint32_t destination, uint32_t length)
@@ -641,8 +642,12 @@ static bool load_chunk(uint32_t destination, uint32_t length)
         error = read32(FH_TSSR_TX_ERROR);
     }
     release_access();
-    format(load_error, sizeof(load_error), "no done signal, int %x fh %x tx %x err %x", read32(CSR_INT),
-           read32(CSR_FH_INT_STATUS), status, error);
+    uint32_t rx_status = 0;
+    if (grab_access())
+        rx_status = read32(0x1c44);
+    release_access();
+    format(load_error, sizeof(load_error), "tx error %x, tx status %x, rx status %x, int %x, fh %x", error, status,
+           rx_status, read32(CSR_INT), read32(CSR_FH_INT_STATUS));
     return false;
 }
 
@@ -838,11 +843,26 @@ static void boot_8000(const struct pci_device *dev)
     }
     int index = 0;
     if (!load_cpu(1, &index) || !load_cpu(2, &index)) {
+        char first[128];
+        str_copy(first, load_error, sizeof(first));
+        int first_section = failed_section;
+        set_bits(0x020, 0x80);
+        delay_us(6000);
+        bool retried = prepare_card() && power_up();
+        bool without_rx = false;
+        if (retried) {
+            write32(CSR_INT, 0xffffffff);
+            write32(CSR_FH_INT_STATUS, 0xffffffff);
+            write32(CSR_INT_MASK, INT_FH_TX);
+            start_legacy_tx();
+            write_prph_old(RELEASE_CPU_RESET, 1u << 24);
+            without_rx = load_section(&sections[0]);
+        }
         wifi_set_state(WIFI_FAILED,
-                       "%s did not take firmware section %d of %d (step 4 of 5): %s. Before the copy: rx %x, tx %x, "
-                       "buffer %lx",
-                       chip->name, failed_section + 1, section_count, load_error, after_rx, after_tx,
-                       chunk_buffer.phys);
+                       "%s firmware copy failed at section %d of %d: %s. Retry without the receive channel: %s%s",
+                       chip->name, first_section + 1, section_count, first,
+                       !retried ? "chip did not restart" : without_rx ? "worked" : "failed, ",
+                       !retried || without_rx ? "" : load_error);
         return;
     }
     write32(CSR_INT_MASK, INT_ALIVE | INT_SW_ERR | INT_HW_ERR);

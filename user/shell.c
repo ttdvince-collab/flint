@@ -79,7 +79,27 @@ static void command_wifi(int argc, char **argv)
         return;
     }
     printf("chip: %s\n", info.chip[0] ? info.chip : "none found");
-    printf("status: %s\n", info.status);
+    puts("status:");
+    const char *text = info.status;
+    while (*text) {
+        int length = 0;
+        while (text[length] && length < 60)
+            length++;
+        if (text[length]) {
+            int cut = length;
+            while (cut > 0 && text[cut] != ' ')
+                cut--;
+            if (cut > 0)
+                length = cut;
+        }
+        char piece[64];
+        memcpy(piece, text, (size_t)length);
+        piece[length] = 0;
+        printf("  %s\n", piece);
+        text += length;
+        while (*text == ' ')
+            text++;
+    }
 }
 
 static void command_whoami(int argc, char **argv)
