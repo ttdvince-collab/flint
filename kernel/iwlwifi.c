@@ -1287,6 +1287,7 @@ static bool start_scheduler(void)
         return false;
     write_sram(base + 0x600, 0, 135);
     write_prph_old(0xa02c08, (uint32_t)(bc_tables.phys >> 10));
+    write_prph_old(0xa02e44, 0);
     write_prph_old(0xa02e54, 0);
     write_prph_old(0xa02d0c, 0x00080000);
     uint32_t aggregate = 0;
