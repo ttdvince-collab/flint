@@ -1,6 +1,9 @@
+#include <stdlib.h>
+
 #include "html.h"
 #include "http.h"
 #include "image.h"
+#include "script.h"
 
 #define TOOLBAR_HEIGHT 46
 #define CONTENT_MARGIN 16
@@ -11,6 +14,7 @@
 #define QUEUE_MAX 32
 #define FIELD_HEIGHT 26
 #define HOME_URL "about:home"
+#define SCRIPT_TICK_MS 30
 
 #define COLOR_TEXT 0x1d1d1f
 #define COLOR_LINK 0x0066cc
@@ -43,7 +47,7 @@ static const char home_page[] =
     "<h1>Start Page</h1>"
     "<p class=\"lead\">This browser runs on flint. It speaks HTTP and HTTPS with real certificate checks, unpacks gzip, follows "
     "redirects and links, shows PNG, JPEG, GIF, BMP and SVG images, fills in and submits forms, and uses page "
-    "stylesheets for colors, sizes and layout. It does not run JavaScript.</p>"
+    "stylesheets for colors, sizes and layout. It runs JavaScript with QuickJS.</p>"
     "<h2>Search</h2>"
     "<form action=\"https://en.wikipedia.org/w/index.php\"><input name=\"search\" size=\"40\" "
     "placeholder=\"Search Wikipedia\"> <input type=\"submit\" value=\"Search\"></form>"
@@ -99,6 +103,8 @@ static struct flint_event queued[QUEUE_MAX];
 static int queued_count;
 static int buttons_down;
 static bool status_visible;
+static bool fields_from_dom;
+static uint64_t last_script_tick;
 
 static int view_height(void)
 {
@@ -500,13 +506,15 @@ static void relayout(void)
     }
     if (!next)
         return;
-    keep_field_values(next);
+    if (!fields_from_dom)
+        keep_field_values(next);
     page_free(page);
     page = next;
     if (decode_inline_svgs()) {
         struct page *sized = build_page(!ignore_styles);
         if (sized) {
-            keep_field_values(sized);
+            if (!fields_from_dom)
+                keep_field_values(sized);
             page_free(page);
             page = sized;
         }
@@ -554,8 +562,15 @@ static void reset_page(void)
 }
 
 
+static void script_progress_status(const char *message)
+{
+    set_status("%s", message);
+    present();
+}
+
 static void set_source(char *html, const char *url)
 {
+    script_stop();
     free(source);
     source = html;
     str_copy(page_url, url, sizeof(page_url));
@@ -571,6 +586,21 @@ static void set_source(char *html, const char *url)
     relayout();
     if (page)
         queue_resources();
+    if (source && (!strncmp(url, "http://", 7) || !strncmp(url, "https://", 8))) {
+        present();
+        char *scripted = script_start(source, url, script_progress_status);
+        if (scripted) {
+            free(source);
+            source = scripted;
+            fields_from_dom = true;
+            relayout();
+            fields_from_dom = false;
+            for (int i = 0; page && i < page->image_count; i++)
+                queue_resource(page->images[i].url);
+            if (pending_next < pending_count)
+                loading = true;
+        }
+    }
 }
 
 static void show_html(const char *html, const char *url)
@@ -595,6 +625,7 @@ static void show_error(const char *url, const char *error)
 
 static void show_text(char *text)
 {
+    script_stop();
     free(source);
     source = 0;
     reset_page();
@@ -784,10 +815,73 @@ static bool field_submitted(const struct field *field, int index, int submitter)
     }
 }
 
+static void sync_fields(void)
+{
+    if (!page || !script_active())
+        return;
+    for (int i = 0; i < page->field_count; i++)
+        if (page->fields[i].node >= 0)
+            script_set_field(page->fields[i].node, page->fields[i].value, page->fields[i].checked);
+}
+
+static bool script_update(void)
+{
+    if (!script_active())
+        return false;
+    bool changed = false;
+    char message[256];
+    if (script_take_alert(message, sizeof(message))) {
+        set_status("Page says: %s", message);
+        status_until = uptime_ms() + 6000;
+        changed = true;
+    }
+    char *html = script_take_html();
+    if (html && page) {
+        int focus_node = focused >= 0 && focused < page->field_count ? page->fields[focused].node : -1;
+        free(source);
+        source = html;
+        fields_from_dom = true;
+        relayout();
+        fields_from_dom = false;
+        focused = -1;
+        for (int i = 0; focus_node >= 0 && page && i < page->field_count; i++)
+            if (page->fields[i].node == focus_node)
+                focused = i;
+        for (int i = 0; page && i < page->image_count; i++)
+            queue_resource(page->images[i].url);
+        if (pending_next < pending_count)
+            loading = true;
+        changed = true;
+    } else {
+        free(html);
+    }
+    char target[URL_MAX];
+    if (script_take_navigation(target, sizeof(target))) {
+        if (!strcmp(target, "flint:back"))
+            go_back();
+        else
+            navigate(target);
+        changed = true;
+    }
+    return changed;
+}
+
+static bool script_allows(int node, const char *type)
+{
+    if (node < 0 || !script_active())
+        return true;
+    sync_fields();
+    return script_event(node, type);
+}
+
 static void submit_form(int form, int submitter)
 {
     if (form < 0 || form >= page->form_count)
         return;
+    if (!script_allows(page->forms[form].node, "submit")) {
+        script_update();
+        return;
+    }
     char query[URL_MAX];
     size_t used = 0;
     query[0] = 0;
@@ -847,8 +941,19 @@ static void field_key(int key)
 {
     struct field *field = &page->fields[focused];
     size_t length = strlen(field->value);
-    if (key == '\n')
+    if (key == '\n') {
+        int node = field->node;
+        if (node >= 0 && script_active()) {
+            sync_fields();
+            script_event(node, "keydown");
+            script_update();
+            if (!page || focused < 0)
+                return;
+            field = &page->fields[focused];
+        }
         submit_form(field->form, -1);
+        return;
+    }
     else if (key == 27)
         focused = -1;
     else if (key == '\t')
@@ -858,6 +963,13 @@ static void field_key(int key)
     else if (key >= ' ' && key < 127 && length + 1 < FIELD_VALUE_MAX) {
         field->value[length] = (char)key;
         field->value[length + 1] = 0;
+    }
+    if ((key == '\b' || (key >= ' ' && key < 127)) && field->node >= 0 && script_active()) {
+        int node = field->node;
+        sync_fields();
+        script_event(node, "input");
+        script_event(node, "keyup");
+        script_update();
     }
 }
 
@@ -961,19 +1073,60 @@ static const struct line *line_at(int x, int y)
 static void click_field(int index)
 {
     struct field *field = &page->fields[index];
+    int node = field->node;
     if (text_field(index)) {
         focused = index;
+        if (node >= 0 && script_active()) {
+            script_allows(node, "click");
+            script_update();
+        }
+    } else if (field->type == FIELD_BUTTON) {
+        script_allows(node, "click");
+        script_update();
     } else if (field->type == FIELD_SUBMIT) {
-        submit_form(field->form, index);
-    } else if (field->type == FIELD_CHECKBOX) {
-        field->checked = !field->checked;
-    } else if (field->type == FIELD_RADIO) {
-        for (int i = 0; i < page->field_count; i++)
-            if (page->fields[i].type == FIELD_RADIO && page->fields[i].form == field->form &&
-                !strcmp(page->fields[i].name, field->name))
-                page->fields[i].checked = false;
-        field->checked = true;
+        int form = field->form;
+        bool allowed = script_allows(node, "click");
+        script_update();
+        if (allowed && page && index < page->field_count)
+            submit_form(form, index);
+    } else if (field->type == FIELD_CHECKBOX || field->type == FIELD_RADIO) {
+        if (field->type == FIELD_CHECKBOX) {
+            field->checked = !field->checked;
+        } else {
+            for (int i = 0; i < page->field_count; i++)
+                if (page->fields[i].type == FIELD_RADIO && page->fields[i].form == field->form &&
+                    !strcmp(page->fields[i].name, field->name))
+                    page->fields[i].checked = false;
+            field->checked = true;
+        }
+        if (node >= 0 && script_active()) {
+            script_allows(node, "click");
+            script_event(node, "input");
+            script_event(node, "change");
+            script_update();
+        }
+    } else if (field->type == FIELD_SELECT && node >= 0 && script_active()) {
+        script_allows(node, "click");
+        script_update();
     }
+}
+
+static bool script_link(const char *link)
+{
+    if (strncmp(link, "flint-js:", 9))
+        return false;
+    bool wrap = !strncmp(link + 9, "wrap:", 5);
+    int node = (int)strtol(link + 9 + 5 + (wrap ? 0 : 1), 0, 10);
+    bool allowed = script_allows(node, "click");
+    char href[URL_MAX];
+    if (allowed && !wrap && script_link_href(node, href, sizeof(href))) {
+        if (!strncmp(href, "javascript:", 11))
+            script_run_url(href + 11);
+        else
+            navigate(href);
+    }
+    script_update();
+    return true;
 }
 
 static void click_toolbar(int x, int y)
@@ -1014,6 +1167,13 @@ static void click(int x, int y)
     const char *link = run ? page_link(page, run->link) : 0;
     if (!link && line->image >= 0)
         link = page_link(page, page->images[line->image].link);
+    if (link && script_link(link))
+        return;
+    if (link && !strncmp(link, "javascript:", 11)) {
+        script_run_url(link + 11);
+        script_update();
+        return;
+    }
     if (link)
         navigate(link);
 }
@@ -1152,7 +1312,8 @@ static bool while_waiting(void *context)
             changed = true;
         } else if (queued_count < QUEUE_MAX) {
             queued[queued_count++] = event;
-            keep_going = false;
+            if (event.type != EVENT_KEY || event.key == 27)
+                keep_going = false;
         }
     }
     if (changed)
@@ -1206,6 +1367,13 @@ int main(int argc, char **argv)
         } else {
             if (layout_stale)
                 relayout();
+            if (script_active() && uptime_ms() - last_script_tick >= SCRIPT_TICK_MS) {
+                last_script_tick = uptime_ms();
+                sync_fields();
+                script_tick();
+                if (script_update() && page)
+                    present();
+            }
             if (status_visible && !loading && uptime_ms() > status_until)
                 present();
             sleep_ms(15);

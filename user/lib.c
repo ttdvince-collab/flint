@@ -330,6 +330,7 @@ struct block {
 };
 
 #define BLOCK_HEADER ((sizeof(struct block) + 15) & ~(size_t)15)
+#define BIG_TAG 0x4249474249470000ULL
 
 static struct block *heap_first;
 static struct block *heap_last;
@@ -365,7 +366,7 @@ static void split_block(struct block *block, size_t size)
         heap_last = rest;
 }
 
-void *malloc(size_t size)
+static void *big_malloc(size_t size)
 {
     size = (size + 15) & ~(size_t)15;
     struct block *block = heap_first;
@@ -375,6 +376,7 @@ void *malloc(size_t size)
         return 0;
     split_block(block, size);
     block->free = false;
+    *(uint64_t *)((uint8_t *)block + BLOCK_HEADER - 8) = BIG_TAG;
     return (uint8_t *)block + BLOCK_HEADER;
 }
 
@@ -383,10 +385,8 @@ static bool adjacent(struct block *block)
     return block->next && (uint8_t *)block + BLOCK_HEADER + block->size == (uint8_t *)block->next;
 }
 
-void free(void *pointer)
+static void big_free(void *pointer)
 {
-    if (!pointer)
-        return;
     struct block *block = (struct block *)((uint8_t *)pointer - BLOCK_HEADER);
     block->free = true;
     for (block = heap_first; block; block = block->next) {
@@ -399,21 +399,90 @@ void free(void *pointer)
     }
 }
 
+static size_t big_size(void *pointer)
+{
+    return ((struct block *)((uint8_t *)pointer - BLOCK_HEADER))->size;
+}
+
+#define SMALL_HEADER 16
+#define SMALL_CLASSES 16
+#define SMALL_ARENA (256 * 1024)
+#define SMALL_TAG 0x534d414c4c000000ULL
+
+static const uint32_t small_sizes[SMALL_CLASSES] = { 16,  32,  48,   64,   96,   128,  192,  256,
+                                                     384, 512, 768, 1024, 1536, 2048, 3072, 4096 };
+static void *small_free_lists[SMALL_CLASSES];
+static uint8_t *small_arena;
+static size_t small_left;
+
+static void *small_malloc(int index)
+{
+    uint8_t *chunk = small_free_lists[index];
+    if (chunk) {
+        small_free_lists[index] = *(void **)chunk;
+        return chunk;
+    }
+    size_t need = small_sizes[index] + SMALL_HEADER;
+    if (small_left < need) {
+        small_arena = big_malloc(SMALL_ARENA);
+        if (!small_arena)
+            return 0;
+        small_left = SMALL_ARENA;
+    }
+    uint8_t *block = small_arena;
+    small_arena += need;
+    small_left -= need;
+    *(uint64_t *)block = small_sizes[index];
+    *(uint64_t *)(block + 8) = SMALL_TAG | (uint64_t)index;
+    return block + SMALL_HEADER;
+}
+
+static bool is_small(void *pointer)
+{
+    return (*(uint64_t *)((uint8_t *)pointer - 8) & ~0xffULL) == SMALL_TAG;
+}
+
+void *malloc(size_t size)
+{
+    if (size <= 4096) {
+        int index = 0;
+        while (small_sizes[index] < size)
+            index++;
+        return small_malloc(index);
+    }
+    return big_malloc(size);
+}
+
+void free(void *pointer)
+{
+    if (!pointer)
+        return;
+    if (is_small(pointer)) {
+        int index = (int)(*(uint64_t *)((uint8_t *)pointer - 8) & 0xff);
+        *(void **)pointer = small_free_lists[index];
+        small_free_lists[index] = pointer;
+        return;
+    }
+    big_free(pointer);
+}
+
 size_t malloc_usable_size(void *pointer)
 {
-    return pointer ? ((struct block *)((uint8_t *)pointer - BLOCK_HEADER))->size : 0;
+    if (!pointer)
+        return 0;
+    return is_small(pointer) ? (size_t) * (uint64_t *)((uint8_t *)pointer - SMALL_HEADER) : big_size(pointer);
 }
 
 void *realloc(void *pointer, size_t size)
 {
     if (!pointer)
         return malloc(size);
-    struct block *block = (struct block *)((uint8_t *)pointer - BLOCK_HEADER);
-    if (block->size >= size)
+    size_t old = malloc_usable_size(pointer);
+    if (old >= size)
         return pointer;
     void *bigger = malloc(size);
     if (bigger) {
-        memcpy(bigger, pointer, block->size);
+        memcpy(bigger, pointer, old);
         free(pointer);
     }
     return bigger;

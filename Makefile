@@ -36,7 +36,7 @@ BEARSSL_CFLAGS := -target x86_64-unknown-none-elf -std=gnu17 -O2 -w -ffreestandi
 COMMON_SOURCES := $(wildcard common/*.c)
 KERNEL_SOURCES := $(wildcard kernel/*.c)
 USER_LIB_SOURCES := user/lib.c user/libc.c user/math.c user/libm.c user/terminal.c user/shell.c user/ui.c
-WEB_SOURCES := user/jsengine.c user/url.c user/http.c user/html.c user/css.c user/image.c user/accounts.c user/session.c \
+WEB_SOURCES := user/jsengine.c user/dom.c user/script.c user/url.c user/http.c user/html.c user/css.c user/image.c user/accounts.c user/session.c \
 	user/settings.c user/wallpaper.c user/clock.c user/update.c user/store.c
 PROGRAMS := desktop fetch hello crash panic web browser edit view music js
 WEB_PROGRAMS := web browser desktop view js
@@ -47,7 +47,7 @@ KERNEL_OBJECTS := $(patsubst %.c,$(BUILD)/kernel/%.o,$(KERNEL_SOURCES) $(COMMON_
 	$(BUILD)/kernel/assets.o $(BUILD)/kernel/interrupts.o
 USER_LIB_OBJECTS := $(patsubst %.c,$(BUILD)/user/%.o,$(USER_LIB_SOURCES) $(COMMON_SOURCES)) $(BUILD)/user/assets.o \
 	$(BUILD)/user/ui_assets.o
-WEB_OBJECTS := $(patsubst %.c,$(BUILD)/user/%.o,$(WEB_SOURCES)) $(BUILD)/user/trust_anchors.o \
+WEB_OBJECTS := $(patsubst %.c,$(BUILD)/user/%.o,$(WEB_SOURCES)) $(BUILD)/user/trust_anchors.o $(BUILD)/user/prelude.o \
 	$(BUILD)/user/stb_image.o $(BUILD)/user/svg.o
 PROGRAM_BINARIES := $(addprefix $(BUILD)/rootfs/bin/,$(PROGRAMS))
 STORE_APPS := calc snake
@@ -161,6 +161,14 @@ $(BUILD)/user/ui_assets.o: $(UI_ASSETS_C)
 $(BUILD)/user/svg.o: user/svg.c nanosvg/nanosvg.h
 	mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -w -c $< -o $@
+
+$(BUILD)/prelude.c: user/prelude.js tools/embed.py
+	mkdir -p $(dir $@)
+	$(PYTHON) tools/embed.py user/prelude.js flint_prelude $@
+
+$(BUILD)/user/prelude.o: $(BUILD)/prelude.c
+	mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
 
 $(BUILD)/user/trust_anchors.o: $(BUILD)/trust_anchors.c
 	mkdir -p $(dir $@)

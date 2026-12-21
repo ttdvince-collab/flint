@@ -16,6 +16,7 @@ typedef void (*http_progress)(void *context, const char *message);
 typedef bool (*http_idle)(void *context);
 
 void http_set_idle(http_idle hook, void *context);
+void http_get_idle(http_idle *hook, void **context);
 
 bool http_fetch(const char *address, struct http_result *result, http_progress progress, void *context);
 bool http_request(const char *address, const char *form_body, struct http_result *result, http_progress progress,

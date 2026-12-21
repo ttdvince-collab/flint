@@ -40,6 +40,12 @@ void http_set_idle(http_idle hook, void *context)
     idle_context = context;
 }
 
+void http_get_idle(http_idle *hook, void **context)
+{
+    *hook = idle_hook;
+    *context = idle_context;
+}
+
 static bool keep_waiting(uint64_t deadline)
 {
     if (idle_hook && !idle_hook(idle_context))
@@ -410,7 +416,7 @@ static struct connection *take_idle(const struct url *url)
     struct connection *connection = idle;
     idle = 0;
     if (connection && connection->tls == url->https && connection->port == url->port &&
-        !strcmp(connection->host, url->host))
+        !strcmp(connection->host, url->host) && tcp_status(connection->socket) == TCP_ESTABLISHED)
         return connection;
     if (connection)
         close_connection(connection);
@@ -473,8 +479,10 @@ static bool send_request(struct connection *connection, const struct url *url, c
 static bool keeps_alive(const struct response *response)
 {
     char value[32];
-    return !header_value(response->data, response->header_length, "connection", value, sizeof(value)) ||
-           lower(value[0]) != 'c';
+    bool has = header_value(response->data, response->header_length, "connection", value, sizeof(value));
+    if (response->length > 8 && !strncmp(response->data, "HTTP/1.0", 8))
+        return has && lower(value[0]) == 'k';
+    return !has || lower(value[0]) != 'c';
 }
 
 static bool exchange(struct connection *connection, const struct url *url, const char *form_body,

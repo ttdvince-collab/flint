@@ -48,7 +48,8 @@ enum field_type {
     FIELD_SUBMIT,
     FIELD_CHECKBOX,
     FIELD_RADIO,
-    FIELD_SELECT
+    FIELD_SELECT,
+    FIELD_BUTTON
 };
 
 struct run {
@@ -89,6 +90,7 @@ struct box {
 struct form {
     char action[URL_MAX];
     bool post;
+    int node;
 };
 
 struct field {
@@ -98,6 +100,7 @@ struct field {
     char value[FIELD_VALUE_MAX];
     char placeholder[64];
     bool checked;
+    int node;
 };
 
 struct image_ref {

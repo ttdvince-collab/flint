@@ -202,7 +202,8 @@ static struct ink current_ink(struct builder *b)
 {
     const struct computed *style = style_now(b);
     int flags = 0;
-    if (b->link >= 0)
+    const char *target = b->link >= 0 ? page_link(b->page, b->link) : 0;
+    if (target && strncmp(target, "flint-js:wrap:", 14))
         flags |= STYLE_LINK | (style->underline ? 0 : STYLE_PLAIN);
     if (style->weight >= 600)
         flags |= STYLE_BOLD;
@@ -573,7 +574,10 @@ static void open_link(struct builder *b, const char *href)
     if (!href[0] || !strncmp(href, "javascript:", 11) || !strncmp(href, "mailto:", 7))
         return;
     char absolute[URL_MAX];
-    url_resolve(b->base, href, absolute, sizeof(absolute));
+    if (!strncmp(href, "flint-js:", 9))
+        str_copy(absolute, href, sizeof(absolute));
+    else
+        url_resolve(b->base, href, absolute, sizeof(absolute));
     int offset = add_text(page, absolute, (int)strlen(absolute) + 1);
     if (offset < 0 || !grow((void **)&page->links, &page->link_capacity, page->link_count + 1, sizeof(int)))
         return;
@@ -726,6 +730,8 @@ static struct field *add_field(struct builder *b, int type, const char *tag, con
         return 0;
     field->form = b->form;
     field->type = type;
+    int node = number_attribute(tag, end, "data-flint-node");
+    field->node = node > 0 ? node : -1;
     attribute(tag, end, "name", field->name, sizeof(field->name));
     attribute(tag, end, "value", field->value, sizeof(field->value));
     return field;
@@ -770,6 +776,10 @@ static void add_input(struct builder *b, const char *tag, const char *end)
         if (!field->value[0])
             str_copy(field->value, "on", sizeof(field->value));
         place_field(b, "", 18, STYLE_CHECK, b->page->field_count - 1);
+    } else if ((!strcmp(type, "button") || !strcmp(type, "reset")) && number_attribute(tag, end, "data-flint-node") > 0) {
+        struct field *field = add_field(b, FIELD_BUTTON, tag, end);
+        if (field)
+            place_label(b, field->value[0] ? field->value : "Button", STYLE_BUTTON, b->page->field_count - 1);
     } else if (strcmp(type, "button") && strcmp(type, "reset") && strcmp(type, "file") && strcmp(type, "color") &&
                strcmp(type, "range")) {
         add_text_field(b, !strcmp(type, "password") ? FIELD_PASSWORD : FIELD_TEXT, tag, end, 0);
@@ -791,11 +801,13 @@ static const char *add_button(struct builder *b, const char *tag, const char *en
     char type[16] = "submit";
     attribute(tag, end, "type", type, sizeof(type));
     lowercase(type);
-    if (strcmp(type, "submit") || b->form < 0)
+    bool scripted = number_attribute(tag, end, "data-flint-node") > 0;
+    bool submits = !strcmp(type, "submit") && b->form >= 0;
+    if (!submits && !scripted)
         return next;
     if (!label[0] && !attribute(tag, end, "aria-label", label, sizeof(label)))
-        str_copy(label, "Submit", sizeof(label));
-    if (add_field(b, FIELD_SUBMIT, tag, end))
+        str_copy(label, submits ? "Submit" : "Button", sizeof(label));
+    if (add_field(b, submits ? FIELD_SUBMIT : FIELD_BUTTON, tag, end))
         place_label(b, label, STYLE_BUTTON, b->page->field_count - 1);
     return next;
 }
@@ -848,6 +860,8 @@ static void open_form(struct builder *b, const char *tag, const char *end)
     attribute(tag, end, "method", method, sizeof(method));
     lowercase(method);
     form->post = !strcmp(method, "post");
+    int node = number_attribute(tag, end, "data-flint-node");
+    form->node = node > 0 ? node : -1;
     b->form = page->form_count - 1;
 }
 

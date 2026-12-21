@@ -17,7 +17,8 @@ memory management, the network stack and the desktop are flint's own code. Linux
 the build machine that runs the compiler, the way a workshop is not part of the table built
 in it. A few outside projects end up inside the image, all fetched by `make` and none of them
 a kernel: the Limine bootloader, the BearSSL library that the browser uses for TLS, stb_image
-for PNG, JPEG, GIF and BMP, nanosvg for SVG and libwebp's decoder for WebP. All the icons
+for PNG, JPEG, GIF and BMP, nanosvg for SVG, libwebp's decoder for WebP and the QuickJS
+JavaScript engine. All the icons
 were drawn for flint in Photopea (`assets/dock/` and `assets/icons/`). The Inter and JetBrains Mono fonts are turned
 into bitmaps at build time.
 
@@ -26,7 +27,7 @@ into bitmaps at build time.
 | Area | Details |
 | --- | --- |
 | Boot | Limine protocol (BIOS and UEFI), 32-bit framebuffer, boot splash with the flint logo, serial log on COM1 |
-| CPU | GDT with a TSS and double-fault IST stack per core, IDT with 256 NASM stubs, remapped 8259 PIC, 1000 Hz PIT, multi-core: up to 16 cores started through Limine, each with its own local APIC timer |
+| CPU | GDT with a TSS and double-fault IST stack per core, IDT with 256 NASM stubs, remapped 8259 PIC, 1000 Hz PIT, multi-core: up to 16 cores started through Limine, each with its own local APIC timer; the scheduler, windows, framebuffer, kernel heap and page allocator each have their own lock, and graphics, sleep, yield and memory system calls run on several cores at once |
 | Memory | bitmap physical allocator built from the Limine memory map, 4-level paging with one address space per process, first-fit kernel heap |
 | Input | PS/2 keyboard and mouse with scroll wheel, and USB keyboards and mice through an xHCI driver, also behind USB 2 hubs (boot protocol, key repeat, hot-plug on the computer's own ports) |
 | Storage | SATA (AHCI), NVMe and USB sticks (bulk-only mass storage), MBR and GPT partition tables, a FAT32 driver that reads and writes long file names |
@@ -38,10 +39,11 @@ into bitmaps at build time.
 | Sound | Intel High Definition Audio controllers (the codec path is set up from its widget graph), 44.1 kHz stereo 16-bit output, and a Music app that plays WAV files |
 | Network | Intel e1000 and e1000e family (82540 through I219), Realtek RTL8111/8168/8169, Ethernet, ARP, IPv4, UDP, DHCP client, DNS resolver, TCP client with retransmission |
 | Web | HTTP/1.1 and HTTPS (TLS 1.2 through BearSSL, certificates checked against the Mozilla roots), kept-alive connections, gzip, redirects, chunked transfers, GET and POST forms, an HTML layout engine with proportional fonts, links, headings, lists, code, tables, PNG/JPEG/GIF/BMP/SVG/WebP images including inline SVG, and a CSS engine with variables, `clamp()`, `vw` units, modern media queries such as `(width>=1012px)`, colors, gradients, font sizes and weights, alignment, margins, padding, centered page widths, borders, side-by-side flex and grid columns (`grid-template-columns`, `grid-column`, named `grid-template-areas`), closed `<details>` menus and visually hidden elements |
+| JavaScript | QuickJS (ES2023 with classes, async/await, BigInt, regular expressions, Proxy) running page scripts: inline and external `<script>` tags, `document.write`, a document model with `getElementById`, `querySelector(All)` and CSS selectors, `createElement`, `innerHTML`, `textContent`, attributes, `classList`, `style`, `dataset`, events with bubbling (`addEventListener`, `onclick`, `DOMContentLoaded`, `load`, clicks, typing, form submit), timers, `requestAnimationFrame`, `fetch` and `XMLHttpRequest`, `localStorage`, `location`, `history`, `URL`, `JSON`, `atob`/`btoa` and a small `Intl`; the page redraws when scripts change it, and the `js` command runs JavaScript in the terminal |
 | Desktop | userspace compositor with anti-aliased Inter and JetBrains Mono text, rounded windows with soft shadows, close, minimize and zoom buttons, a translucent menu bar with the date, network address and an account menu, a magnifying dock with macOS-style icons drawn in Photopea and launch bounce, wobbly windows that bend while you drag them, a terminal with ANSI colors and UTF-8, Files (with Home, Applications, System and Disk places), Notes (a text editor), Preview (an image viewer), Settings and About. Nothing opens by itself at startup, and moving the mouse only redraws the cursor |
 | Accounts | first-run setup and a login screen, passwords stored as salted SHA-256 (2000 rounds), several accounts, account photos from any picture in your files, renaming, changing passwords, lock screen and log out |
 | Settings | General (time zone, software update, factory reset), account, users and wallpaper pages; the wallpaper and the account photo can be any picture in your files, including pictures saved from the browser |
-| Programs | `browser` (a windowed web browser), `web` (fetch a page into the terminal), `fetch` (system info next to an ASCII flint logo), `hello`, `crash`, `panic` (stops the kernel on purpose to show the panic screen) |
+| Programs | `browser` (a windowed web browser), `web` (fetch a page into the terminal), `fetch` (system info next to an ASCII flint logo), `hello`, `crash`, `panic` (stops the kernel on purpose to show the panic screen), `js` (run JavaScript, for example `js "[1,2,3].map(x => x * 2)"` or `js disk/test.js`) |
 
 ## Building
 
@@ -54,7 +56,7 @@ make
 
 The first `make` downloads the Limine v9 binary release into `limine/`, BearSSL v0.6 into
 `bearssl/`, pinned versions of stb_image into `stb/`, nanosvg into `nanosvg/` and libwebp
-into `libwebp/`. It builds
+into `libwebp/` and QuickJS into `quickjs/`. It builds
 BearSSL for flint, bakes the fonts and icons, and turns the system's CA bundle into the browser's
 list of trusted root certificates. The result is
 `flint.iso`, a hybrid image that boots from CD or USB on BIOS and UEFI machines.
@@ -103,6 +105,7 @@ ps                   list processes
 open readme.txt      open a file in Notes, a picture in Preview, or run a program
 hello                run a background program that prints every half second
 crash                run a program that faults, to see the kernel survive it
+js <code>            run JavaScript, or js file.js to run a file
 panic                stop the kernel on purpose and show the panic screen
 ```
 
@@ -233,14 +236,16 @@ full speed), and machines with more than one xHCI controller.
 
 - flint has not been tested on real hardware yet. The drivers follow the specifications and
   work in QEMU, but real machines differ.
-- The browser does not run JavaScript. Running the scripts of real sites needs a JavaScript
-  engine plus a full document model, events and layout that scripts can change, which is the
-  size of a browser engine like WebKit. Pages that build themselves with JavaScript show
-  little. CSS covers colors, sizes, spacing, backgrounds and centering, but not flexbox, grid,
+- JavaScript runs, but the page model is simpler than a real browser's: there is no layout
+  information for scripts (sizes and positions read as 0), no canvas, WebGL, web workers,
+  WebSockets, service workers or ES modules (`<script type="module">` is skipped, `nomodule`
+  scripts run), mutation observers are stubs, and `Intl` only knows English. Each page gets about
+  9 seconds of script time in total and 4 seconds per script, so heavy sites (news sites, big
+  React apps) stop part way and show what their HTML already had. Clicks reach scripts through
+  links, buttons and elements with click listeners. CSS covers colors, sizes, spacing, backgrounds and centering, but not flexbox, grid,
   floats, absolute positioning, `grid-row` placement, content-based flex sizing or web fonts. Flex
   and grid columns are placed from the CSS, so most layouts come out close to, but not exactly
-  like, Chrome. Sites that refuse to load without JavaScript (Stack Overflow, Reddit) show only
-  their "enable JavaScript" page.
+  like, Chrome. Sites built entirely as JavaScript apps may still show little.
 - Accounts protect the desktop with a password, but every program can still read every file:
   flint has no file permissions yet. Without a FLINT disk, accounts last until shutdown.
 - Devices plugged into a hub after boot are not noticed until the hub itself is replugged.
@@ -255,9 +260,9 @@ full speed), and machines with more than one xHCI controller.
 - Without RDRAND, TLS randomness comes from interrupt timing only, which is weaker. Start
   QEMU with `-cpu max` to give flint RDRAND.
 - Network cards, USB controllers and disks are polled instead of using their own interrupts.
-- Programs run on all cores in parallel, but the kernel itself runs one core at a time behind a
-  single lock, so heavy system-call traffic does not scale yet. Device interrupts all go to the
-  first core.
+- Programs run on all cores in parallel. Graphics, sleep and memory system calls and the
+  scheduler run on several cores at once, but files, networking, input and sound still share one
+  big kernel lock. Device interrupts all go to the first core.
 - In headless QEMU runs the very first PS/2 mouse packet after boot is dropped. Later
   movement is exact.
 
@@ -267,6 +272,7 @@ full speed), and machines with more than one xHCI controller.
 - Time zone detection: [ip-api.com](https://ip-api.com) (free endpoint, no account).
 - [Limine](https://github.com/limine-bootloader/limine) bootloader, BSD 2-clause.
 - [BearSSL](https://bearssl.org), MIT.
+- [QuickJS](https://bellard.org/quickjs/) JavaScript engine by Fabrice Bellard and Charlie Gordon, MIT.
 - [stb_image](https://github.com/nothings/stb), public domain.
 - [nanosvg](https://github.com/memononen/nanosvg), zlib.
 - [libwebp](https://chromium.googlesource.com/webm/libwebp), BSD 3-clause, copyright Google.
