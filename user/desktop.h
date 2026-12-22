@@ -37,6 +37,9 @@ bool wallpaper_thumbnail(const char *path, uint32_t *out, int width, int height)
 void session_init(void);
 bool session_active(void);
 void session_draw(void);
+enum vinbid_result { VINBID_OK, VINBID_NEED_CODE, VINBID_FAILED };
+enum vinbid_result vinbid_sign_in(const char *email, const char *password, const char *code, char *name,
+                                  size_t name_size, char *error, size_t error_size);
 void session_key(int key);
 void session_click(void);
 void session_lock(void);

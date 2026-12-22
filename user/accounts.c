@@ -97,11 +97,13 @@ static bool parse_account(char *line, struct account *account)
     char *hash = next_field(&cursor, '\t');
     char *photo = next_field(&cursor, '\t');
     char *uid = next_field(&cursor, '\t');
+    char *email = next_field(&cursor, '\t');
     if (!name[0])
         return false;
     memset(account, 0, sizeof(*account));
     str_copy(account->name, name, sizeof(account->name));
     str_copy(account->photo, photo, sizeof(account->photo));
+    str_copy(account->email, email, sizeof(account->email));
     for (const char *c = uid; *c >= '0' && *c <= '9'; c++)
         account->uid = account->uid * 10 + (uint32_t)(*c - '0');
     return from_hex(salt, strlen(salt), account->salt, sizeof(account->salt)) &&
@@ -136,6 +138,11 @@ int accounts_load(struct account *list, int max)
     return count;
 }
 
+bool account_admin(const struct account *account)
+{
+    return account && account->email[0] && vinbid_staff(account->email);
+}
+
 bool accounts_save(const struct account *list, int count)
 {
     static char text[FILE_MAX];
@@ -144,8 +151,8 @@ bool accounts_save(const struct account *list, int count)
         char salt[33], hash[65];
         to_hex(list[i].salt, sizeof(list[i].salt), salt);
         to_hex(list[i].hash, sizeof(list[i].hash), hash);
-        used += (size_t)format(text + used, sizeof(text) - used, "%s\t%s\t%s\t%s\t%u\n", list[i].name, salt, hash,
-                               list[i].photo, list[i].uid);
+        used += (size_t)format(text + used, sizeof(text) - used, "%s\t%s\t%s\t%s\t%u\t%s\n", list[i].name, salt,
+                               hash, list[i].photo, list[i].uid, list[i].email);
     }
     return write_file(accounts_path(), text, used);
 }

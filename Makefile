@@ -43,7 +43,7 @@ COMMON_SOURCES := $(wildcard common/*.c)
 KERNEL_SOURCES := $(wildcard kernel/*.c)
 USER_LIB_SOURCES := user/lib.c user/libc.c user/math.c user/libm.c user/terminal.c user/shell.c user/ui.c
 WEB_SOURCES := user/fallback.c user/network.c user/install.c user/jsengine.c user/dom.c user/script.c user/url.c user/http.c user/html.c user/css.c user/image.c user/accounts.c user/session.c \
-	user/settings.c user/wallpaper.c user/clock.c user/update.c user/store.c
+	user/settings.c user/wallpaper.c user/clock.c user/update.c user/store.c user/vinbid.c
 PROGRAMS := desktop fetch hello crash panic web browser edit view music js
 WEB_PROGRAMS := web browser desktop view js
 

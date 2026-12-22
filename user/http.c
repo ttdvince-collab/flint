@@ -459,6 +459,8 @@ static void tls_failure(struct connection *connection, struct http_result *resul
         fail(result, "%s", otherwise);
 }
 
+static const char *body_type = "application/x-www-form-urlencoded";
+
 static bool send_request(struct connection *connection, const struct url *url, const char *form_body)
 {
     char request[URL_MAX + 640];
@@ -466,7 +468,7 @@ static bool send_request(struct connection *connection, const struct url *url, c
     char length_header[128] = "";
     if (form_body)
         format(length_header, sizeof(length_header),
-               "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: %u\r\n", (unsigned)body_length);
+               "Content-Type: %s\r\nContent-Length: %u\r\n", body_type, (unsigned)body_length);
     int length = format(request, sizeof(request),
                         "%s %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Mozilla/5.0 (flint; x86_64) flint/" FLINT_VERSION
                         "\r\nAccept: text/html,text/plain;q=0.9,image/webp,image/png,image/jpeg,image/gif,image/svg+xml,*/*;q=0.5\r\n"
@@ -525,6 +527,14 @@ static bool fetch_once(const struct url *url, const char *form_body, struct http
         idle = connection;
     else
         close_connection(connection);
+    return ok;
+}
+
+bool http_post_json(const char *address, const char *json, struct http_result *result)
+{
+    body_type = "application/json";
+    bool ok = http_request(address, json, result, 0, 0);
+    body_type = "application/x-www-form-urlencoded";
     return ok;
 }
 
