@@ -227,13 +227,14 @@ $(BUILD)/build-kind: FORCE
 
 FORCE:
 
-$(BUILD)/initrd.tar: $(BUILD)/build-kind $(PROGRAM_BINARIES) $(ROOTFS_FILES) assets/wallpaper-stars.jpg assets/profile-cat.png $(BUILD)/flint.elf limine.conf LICENSE \
+$(BUILD)/initrd.tar: $(BUILD)/build-kind $(PROGRAM_BINARIES) $(ROOTFS_FILES) assets/wallpaper-stars.jpg assets/wallpaper-dunes.jpg assets/profile-cat.png $(BUILD)/flint.elf limine.conf LICENSE \
 		limine/BOOTX64.EFI tools/laptop/limine.conf \
 		$(WIFI_FIRMWARE_FILES)
 	cp $(ROOTFS_FILES) $(BUILD)/rootfs/
 	mkdir -p $(BUILD)/rootfs/wallpapers $(BUILD)/rootfs/system $(BUILD)/rootfs/system/firmware
 	cp $(WIFI_FIRMWARE_FILES) $(BUILD)/rootfs/system/firmware/
 	cp assets/wallpaper-stars.jpg $(BUILD)/rootfs/wallpapers/stars.jpg
+	cp assets/wallpaper-dunes.jpg $(BUILD)/rootfs/wallpapers/dunes.jpg
 	mkdir -p $(BUILD)/rootfs/pictures
 	cp assets/profile-cat.png $(BUILD)/rootfs/pictures/flint-cat.png
 	cp $(BUILD)/flint.elf $(BUILD)/rootfs/system/kernel.elf
@@ -255,7 +256,7 @@ $(LAPTOP): $(BUILD)/flint.elf $(BUILD)/initrd.tar limine/limine.h tools/laptop/i
 	cd $(BUILD) && $(PYTHON) -m zipfile -c ../$@ flint-laptop
 
 $(UPDATE): $(BUILD)/initrd.tar
-	tar --format=ustar -cf $@ -C $(BUILD)/rootfs ./bin ./system/version.txt ./system/build.txt ./system/license.txt ./readme.txt
+	tar --format=ustar -cf $@ -C $(BUILD)/rootfs ./bin ./wallpapers ./pictures ./system/version.txt ./system/build.txt ./system/license.txt ./readme.txt
 
 $(ISO): $(BUILD)/flint.elf $(BUILD)/initrd.tar limine.conf limine/limine.h
 	rm -rf $(BUILD)/iso

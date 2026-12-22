@@ -111,7 +111,9 @@ int wallpaper_choices(struct wallpaper_choice *out, int max)
 {
     int count = 0;
     if (add_choice(out, &count, max, DEFAULT_WALLPAPER))
-        str_copy(out[0].name, "Stars", sizeof(out[0].name));
+        str_copy(out[count - 1].name, "Dunes", sizeof(out[0].name));
+    if (add_choice(out, &count, max, STARS_WALLPAPER))
+        str_copy(out[count - 1].name, "Stars", sizeof(out[0].name));
     char list[PICTURE_LIST_MAX];
     setting_load("wallpapers", list, sizeof(list));
     char path[FLINT_NAME_MAX];

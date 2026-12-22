@@ -6,7 +6,8 @@
 
 #define WALLPAPER_CHOICES 64
 #define PICTURE_LIST_MAX 1024
-#define DEFAULT_WALLPAPER "wallpapers/stars.jpg"
+#define DEFAULT_WALLPAPER "wallpapers/dunes.jpg"
+#define STARS_WALLPAPER "wallpapers/stars.jpg"
 #define SETTINGS_WIDTH 640
 #define SETTINGS_HEIGHT 520
 
