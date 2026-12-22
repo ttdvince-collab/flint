@@ -17,11 +17,11 @@
 #define THUMB_HEIGHT 99
 #define FIELD_WIDTH 220
 
-enum page { PAGE_GENERAL, PAGE_NETWORK, PAGE_STORE, PAGE_ACCOUNT, PAGE_USERS, PAGE_WALLPAPER, PAGE_INSTALL, PAGE_COUNT };
+enum page { PAGE_GENERAL, PAGE_NETWORK, PAGE_STORE, PAGE_ACCOUNT, PAGE_USERS, PAGE_WALLPAPER, PAGE_TASKBAR, PAGE_INSTALL, PAGE_COUNT };
 enum field_id { FIELD_NAME, FIELD_CURRENT, FIELD_NEW, FIELD_ADD_NAME, FIELD_ADD_PASSWORD, FIELD_COUNT };
 
 static const char *const page_names[PAGE_COUNT] = { "General", "Network", "App Store", "Account", "Users", "Wallpaper",
-                                                     "Install" };
+                                                     "Taskbar", "Install" };
 
 static enum page page;
 static struct ui_field fields[FIELD_COUNT];
@@ -31,7 +31,12 @@ static bool message_good;
 static char photo_paths[PHOTO_CHOICES][FLINT_NAME_MAX];
 static int photo_count;
 static int photo_first;
-enum pick_target { PICK_NONE, PICK_WALLPAPER, PICK_PHOTO };
+static int content_x(void)
+{
+    return SIDEBAR + PAD;
+}
+
+enum pick_target { PICK_NONE, PICK_WALLPAPER, PICK_PHOTO, PICK_LOGO };
 static enum pick_target picking;
 static char pick_paths[PICK_CHOICES][FLINT_NAME_MAX];
 static int pick_count;
@@ -86,6 +91,51 @@ static void load_photo_choices(void)
         add_photo(session_user()->photo);
 }
 
+#define LOGO_CHOICES 12
+#define LOGO_TILE 72
+#define LOGO_STEP_X 96
+#define LOGO_STEP_Y 108
+
+static char logo_paths[LOGO_CHOICES][FLINT_NAME_MAX];
+static int logo_count;
+
+static void load_logos(void)
+{
+    logo_count = 0;
+    str_copy(logo_paths[logo_count++], "cat", FLINT_NAME_MAX);
+    str_copy(logo_paths[logo_count++], "vinbid", FLINT_NAME_MAX);
+    char list[PICTURE_LIST_MAX];
+    setting_load("logos", list, sizeof(list));
+    char path[FLINT_NAME_MAX];
+    for (int i = 0; logo_count < LOGO_CHOICES - 1 && picture_list_get(list, i, path, sizeof(path)); i++)
+        str_copy(logo_paths[logo_count++], path, FLINT_NAME_MAX);
+}
+
+static void logo_position(int index, int *x, int *y)
+{
+    *x = content_x() + (index % 5) * LOGO_STEP_X;
+    *y = 64 + (index / 5) * LOGO_STEP_Y;
+}
+
+static bool logo_selected(int index)
+{
+    const char *current = logo_current();
+    return !strcmp(logo_paths[index], current) || (!current[0] && index == 0);
+}
+
+static const char *logo_name(int index)
+{
+    if (index == 0)
+        return "Flint Cat";
+    if (index == 1)
+        return "vinbid";
+    const char *base = logo_paths[index];
+    for (const char *c = base; *c; c++)
+        if (*c == '/')
+            base = c + 1;
+    return base;
+}
+
 static void open_picker(enum pick_target target)
 {
     picking = target;
@@ -123,6 +173,8 @@ static void show_page(enum page next)
         load_photo_choices();
     } else if (page == PAGE_WALLPAPER) {
         load_wallpapers();
+    } else if (page == PAGE_TASKBAR) {
+        load_logos();
     } else if (page == PAGE_STORE && !store_count()) {
         str_copy(store_status, "Loading the App Store...", sizeof(store_status));
         desktop_present_now();
@@ -135,10 +187,6 @@ void settings_open(void)
     show_page(page);
 }
 
-static int content_x(void)
-{
-    return SIDEBAR + PAD;
-}
 
 static void draw_sidebar(int x, int y, int h)
 {
@@ -347,7 +395,7 @@ static const char *base_name(const char *path)
 static void draw_picker(int x, int y, int w)
 {
     int left = x + content_x();
-    label(left, y + PAD, picking == PICK_PHOTO ? "Choose a photo" : "Choose a wallpaper");
+    label(left, y + PAD, picking == PICK_PHOTO ? "Choose a photo" : picking == PICK_LOGO ? "Choose a logo" : "Choose a wallpaper");
     ui_button(&screen, x + w - PAD - 90, y + PAD - 6, 90, "Cancel", false);
     if (!pick_count)
         ui_text(&screen, left, y + 64, "No pictures yet. Save .jpg or .png files from the browser.", &face_small,
@@ -375,6 +423,11 @@ static void pick(const char *path)
         str_copy(session_user()->photo, path, FLINT_NAME_MAX);
         load_photo_choices();
         say(session_save(), "Photo saved");
+    } else if (target == PICK_LOGO) {
+        picture_list_add("logos", path);
+        logo_set(path);
+        load_logos();
+        say(true, "Logo changed");
     } else {
         picture_list_add("wallpapers", path);
         wallpaper_apply(path);
@@ -395,6 +448,49 @@ static void click_picker(int x, int y, int w)
     int row = (y - 60) / PICK_ROW;
     if (row < PICK_ROWS && pick_scroll + row < pick_count)
         pick(pick_paths[pick_scroll + row]);
+}
+
+static void draw_taskbar_page(int x, int y)
+{
+    label(x + content_x(), y + PAD, "Start button logo");
+    ui_text(&screen, x + content_x() + 160, y + PAD + 2, "Press + to use your own picture.", &face_small, 0x86868b);
+    for (int i = 0; i <= logo_count && i < LOGO_CHOICES; i++) {
+        int tx, ty;
+        logo_position(i, &tx, &ty);
+        tx += x;
+        ty += y;
+        if (i < logo_count && logo_selected(i))
+            ui_round_rect(&screen, tx - 4, ty - 4, LOGO_TILE + 8, LOGO_TILE + 8, 15, 0x2f7cf6);
+        ui_round_rect(&screen, tx, ty, LOGO_TILE, LOGO_TILE, 12, i < logo_count ? 0x2a2a32 : 0xe5e5ea);
+        if (i == logo_count) {
+            ui_text_center(&screen, tx, ty + 14, LOGO_TILE, "+", &face_h1, 0x3a3a3c);
+            ui_text_center(&screen, tx - 12, ty + LOGO_TILE + 8, LOGO_TILE + 24, "Add a picture", &face_small,
+                           0x3a3a3c);
+            continue;
+        }
+        draw_logo(&screen, tx + 18, ty + 18, 36, logo_paths[i]);
+        char name[FLINT_NAME_MAX];
+        str_copy(name, logo_name(i), sizeof(name));
+        name[ui_fit(&face_small, name, LOGO_TILE + 20)] = 0;
+        ui_text_center(&screen, tx - 10, ty + LOGO_TILE + 8, LOGO_TILE + 20, name, &face_small, 0x3a3a3c);
+    }
+}
+
+static void click_taskbar_page(int x, int y)
+{
+    for (int i = 0; i <= logo_count && i < LOGO_CHOICES; i++) {
+        int tx, ty;
+        logo_position(i, &tx, &ty);
+        if (!hit(x, y, tx, ty, LOGO_TILE, LOGO_TILE))
+            continue;
+        if (i == logo_count) {
+            open_picker(PICK_LOGO);
+        } else {
+            logo_set(logo_paths[i]);
+            say(true, "Logo changed");
+        }
+        return;
+    }
 }
 
 static int general_row(int index)
@@ -576,6 +672,8 @@ void settings_draw(int x, int y, int w, int h)
         draw_account(x, y);
     else if (page == PAGE_USERS)
         draw_users(x, y, w);
+    else if (page == PAGE_TASKBAR)
+        draw_taskbar_page(x, y);
     else if (page == PAGE_INSTALL)
         install_panel_draw(&screen, x + content_x(), y + PAD, w - content_x() - PAD, false);
     else
@@ -731,6 +829,8 @@ void settings_click(int x, int y)
         click_account(x, y);
     else if (page == PAGE_USERS)
         click_users(x, y, SETTINGS_WIDTH);
+    else if (page == PAGE_TASKBAR)
+        click_taskbar_page(x, y);
     else if (page == PAGE_INSTALL) {
         if (install_panel_click(x - content_x(), y - PAD, SETTINGS_WIDTH - content_x() - PAD) &&
             install_panel_pending()) {

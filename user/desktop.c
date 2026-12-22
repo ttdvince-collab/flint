@@ -5,20 +5,20 @@
 #include "shell.h"
 #include "terminal.h"
 
-#define MENU_HEIGHT 26
+#define MENU_HEIGHT 0
+#define TASKBAR_HEIGHT 48
+#define TASK_SLOT 46
+#define TASK_ICON 30
+#define START_W 372
+#define START_H 330
+#define START_CELL_W 112
+#define START_CELL_H 84
+#define POWER_W 64
 #define TITLE_HEIGHT 32
 #define RADIUS 10
-#define DOCK_ICON 52
-#define DOCK_MAX 84
-#define DOCK_HEIGHT 70
-#define DOCK_GAP 12
-#define DOCK_BOTTOM 8
-#define DOCK_REACH 150
 #define BOUNCE_MS 1000
 #define MESH 4
 #define BUILTIN_COUNT 4
-#define MENU_WIDTH 190
-#define MENU_ROW 26
 #define MAX_WINDOWS 12
 #define INPUT_MAX 120
 #define FILE_HEADER 30
@@ -130,7 +130,6 @@ static const char *const month_names[] = { "Jan", "Feb", "Mar", "Apr", "May", "J
                                            "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
 static const char *const day_names[] = { "Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed" };
 static const char *const dock_labels[] = { "Files", "Terminal", "Browser", "Notes", "Settings", "About flint" };
-static const char *const menu_labels[] = { "Settings", "Lock Screen", "Log Out", "Sleep", "Restart", "Shut Down" };
 
 static void draw_terminal(int x, int y, int w, int h)
 {
@@ -405,7 +404,7 @@ static struct window *find_app(int id)
 
 static int usable_bottom(void)
 {
-    return screen.height - DOCK_HEIGHT - DOCK_BOTTOM;
+    return screen.height - TASKBAR_HEIGHT;
 }
 
 static void add_app(const struct flint_window_info *info)
@@ -749,115 +748,92 @@ static void draw_window(struct window *window, bool focused)
     paint_window(window, focused);
 }
 
-static void format_clock(char *text, size_t size)
-{
-    uint64_t now = local_time();
-    int64_t days = (int64_t)(now / 86400);
-    int seconds = (int)(now % 86400);
-    int64_t z = days + 719468;
-    int64_t era = z / 146097;
-    int64_t doe = z - era * 146097;
-    int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    int64_t mp = (5 * doy + 2) / 153;
-    int day = (int)(doy - (153 * mp + 2) / 5 + 1);
-    int month = (int)(mp < 10 ? mp + 3 : mp - 9);
-    char time[16];
-    format_time_of_day(time, sizeof(time), seconds);
-    format(text, size, "%s %d %s  %s", day_names[days % 7], day, month_names[month - 1], time);
-}
+static char logo_choice[FLINT_NAME_MAX];
+static bool logo_loaded;
+static struct picture logo_picture;
+static char logo_picture_path[FLINT_NAME_MAX];
+static bool logo_picture_ok;
 
-static void draw_menu_bar(void)
+const char *logo_current(void)
 {
-    ui_tint(&screen, 0, 0, screen.width, MENU_HEIGHT, 0xf6f6f8, 200);
-    gfx_fill(&screen, 0, MENU_HEIGHT - 1, screen.width, 1, 0xc8c8cc);
-    ui_icon(&screen, 14, 4, &icon_menu_logo, 0);
-    struct window *focused = top_window();
-    const char *name = focused ? focused->title : "flint";
-    int x = ui_text(&screen, 44, 5, name, &face_ui_bold, 0x1d1d1f);
-    struct flint_net_info net;
-    net_info(&net);
-    char status[48];
-    if (net.configured)
-        format_ip(status, sizeof(status), net.ip);
-    else
-        str_copy(status, net.present ? "connecting" : "offline", sizeof(status));
-    ui_text(&screen, x + 22, 5, status, &face_ui, 0x6e6e73);
-    char clock[48];
-    format_clock(clock, sizeof(clock));
-    int clock_x = screen.width - 16 - ui_text_width(&face_ui, clock);
-    ui_text(&screen, clock_x, 5, clock, &face_ui, 0x1d1d1f);
-    struct flint_power_status power_now;
-    if (power_status(&power_now) == 0 && power_now.battery_present) {
-        char battery[32];
-        format(battery, sizeof(battery), "%u%%%s", power_now.battery_percent, power_now.charging ? " charging" : "");
-        clock_x -= 18 + ui_text_width(&face_ui, battery);
-        ui_text(&screen, clock_x, 5, battery, &face_ui, power_now.battery_percent <= 15 && !power_now.charging
-                                                                ? 0xdc2626
-                                                                : 0x1d1d1f);
+    if (!logo_loaded) {
+        setting_load("logo", logo_choice, sizeof(logo_choice));
+        logo_loaded = true;
     }
-    struct account *user = session_user();
-    int name_x = clock_x - 20 - ui_text_width(&face_ui_bold, user->name);
-    ui_text(&screen, name_x, 5, user->name, &face_ui_bold, 0x1d1d1f);
-    draw_avatar(&screen, name_x - 26, 3, 20, user);
+    return logo_choice;
 }
 
-static int menu_left(void)
+void logo_set(const char *choice)
 {
-    return screen.width - MENU_WIDTH - 10;
+    str_copy(logo_choice, choice, sizeof(logo_choice));
+    logo_loaded = true;
+    setting_save("logo", choice);
+    dirty = true;
 }
 
-static int menu_top(int index)
+void draw_logo(struct surface *s, int x, int y, int size, const char *choice)
 {
-    return MENU_HEIGHT + 6 + index * MENU_ROW + (index >= MENU_RESTART ? 9 : 0);
-}
-
-static void draw_menu(void)
-{
-    int height = menu_top(MENU_COUNT) - MENU_HEIGHT - 6 + 8;
-    ui_shadow(&screen, menu_left(), MENU_HEIGHT + 2, MENU_WIDTH, height, 9, 14, 80, 4);
-    ui_round_tint(&screen, menu_left(), MENU_HEIGHT + 2, MENU_WIDTH, height, 9, 0xf8f8fa, 245);
-    ui_round_frame(&screen, menu_left(), MENU_HEIGHT + 2, MENU_WIDTH, height, 9, 0xc8c8cc);
-    gfx_fill(&screen, menu_left() + 10, menu_top(MENU_RESTART) - 6, MENU_WIDTH - 20, 1, 0xd8d8dc);
-    for (int i = 0; i < MENU_COUNT; i++) {
-        int top = menu_top(i);
-        bool hover = mouse_x >= menu_left() && mouse_x < menu_left() + MENU_WIDTH && mouse_y >= top &&
-                     mouse_y < top + MENU_ROW;
-        if (hover)
-            ui_round_rect(&screen, menu_left() + 5, top, MENU_WIDTH - 10, MENU_ROW, 6, 0x2f7cf6);
-        ui_text(&screen, menu_left() + 16, top + 4, menu_labels[i], &face_ui, hover ? 0xffffff : 0x1d1d1f);
+    if (!strcmp(choice, "vinbid")) {
+        ui_icon_scaled(s, x, y, size, &vinbid_large);
+        return;
     }
-}
-
-static int dock_top(void)
-{
-    return screen.height - DOCK_HEIGHT - DOCK_BOTTOM;
-}
-
-static bool mouse_near_dock(void)
-{
-    return mouse_y >= dock_top() - 40;
-}
-
-static int dock_layout(int sizes[DOCK_COUNT], int lefts[DOCK_COUNT])
-{
-    int base_width = DOCK_COUNT * (DOCK_ICON + DOCK_GAP) + DOCK_GAP;
-    int base_left = (screen.width - base_width) / 2;
-    int total = DOCK_GAP;
-    for (int i = 0; i < DOCK_COUNT; i++) {
-        float center = (float)(base_left + DOCK_GAP + i * (DOCK_ICON + DOCK_GAP) + DOCK_ICON / 2);
-        float distance = fabsf((float)mouse_x - center);
-        float closeness = mouse_near_dock() && distance < DOCK_REACH ? 1 - distance / DOCK_REACH : 0;
-        sizes[i] = DOCK_ICON + (int)((DOCK_MAX - DOCK_ICON) * closeness * closeness);
-        total += sizes[i] + DOCK_GAP;
+    if (choice[0] && strcmp(choice, "cat")) {
+        if (strcmp(logo_picture_path, choice)) {
+            free(logo_picture.pixels);
+            memset(&logo_picture, 0, sizeof(logo_picture));
+            str_copy(logo_picture_path, choice, sizeof(logo_picture_path));
+            logo_picture_ok = picture_load(choice, &logo_picture, 128);
+        }
+        if (logo_picture_ok) {
+            picture_draw(s, x, y, size, size, &logo_picture, 0, false);
+            return;
+        }
     }
-    int left = (screen.width - total) / 2;
-    int x = left + DOCK_GAP;
-    for (int i = 0; i < DOCK_COUNT; i++) {
-        lefts[i] = x;
-        x += sizes[i] + DOCK_GAP;
-    }
-    return total;
+    ui_icon_scaled(s, x, y, size, &icon_start_logo);
+}
+
+enum task_kind { TASK_START, TASK_PINNED, TASK_WINDOW };
+
+struct task_slot {
+    enum task_kind kind;
+    int index;
+    struct window *window;
+};
+
+static bool pinned_window(const struct window *window)
+{
+    return !strcmp(window->title, "Browser") || !strcmp(window->title, "Notes");
+}
+
+static int task_slots(struct task_slot slots[], int *left)
+{
+    int count = 0;
+    slots[count++] = (struct task_slot){ TASK_START, 0, 0 };
+    for (int i = 0; i < DOCK_COUNT; i++)
+        slots[count++] = (struct task_slot){ TASK_PINNED, i, 0 };
+    for (int i = BUILTIN_COUNT; i < MAX_WINDOWS; i++)
+        if (windows[i].used && !pinned_window(&windows[i]))
+            slots[count++] = (struct task_slot){ TASK_WINDOW, i, &windows[i] };
+    *left = (screen.width - count * TASK_SLOT) / 2;
+    return count;
+}
+
+static int taskbar_top(void)
+{
+    return screen.height - TASKBAR_HEIGHT;
+}
+
+static bool mouse_on_taskbar(void)
+{
+    return mouse_y >= taskbar_top();
+}
+
+static int task_hover(int count, int left)
+{
+    if (!mouse_on_taskbar() || mouse_x < left)
+        return -1;
+    int index = (mouse_x - left) / TASK_SLOT;
+    return index < count ? index : -1;
 }
 
 static const struct icon *dock_icon(int index)
@@ -867,35 +843,22 @@ static const struct icon *dock_icon(int index)
     return icons[index];
 }
 
-static bool app_open(const char *title)
+static struct window *app_window(const char *title)
 {
     for (int i = BUILTIN_COUNT; i < MAX_WINDOWS; i++)
         if (windows[i].used && !strcmp(windows[i].title, title))
-            return true;
-    return false;
+            return &windows[i];
+    return 0;
 }
 
-static bool dock_running(int index)
+static struct window *pinned_target(int index)
 {
     if (index == DOCK_BROWSER)
-        return app_open("Browser");
+        return app_window("Browser");
     if (index == DOCK_NOTES)
-        return app_open("Notes");
+        return app_window("Notes");
     static const int slots[] = { WINDOW_FILES, WINDOW_TERMINAL, 0, 0, WINDOW_SETTINGS, WINDOW_ABOUT };
-    return windows[slots[index]].visible;
-}
-
-static int dock_hover(void)
-{
-    if (!mouse_near_dock())
-        return -1;
-    int sizes[DOCK_COUNT], lefts[DOCK_COUNT];
-    dock_layout(sizes, lefts);
-    for (int i = 0; i < DOCK_COUNT; i++)
-        if (mouse_x >= lefts[i] - DOCK_GAP / 2 && mouse_x < lefts[i] + sizes[i] + DOCK_GAP / 2 &&
-            mouse_y >= screen.height - DOCK_BOTTOM - 10 - sizes[i] - 8)
-            return i;
-    return -1;
+    return windows[slots[index]].visible ? &windows[slots[index]] : 0;
 }
 
 static int bounce_offset(int index)
@@ -904,50 +867,189 @@ static int bounce_offset(int index)
     if (!bounce_start[index] || elapsed >= BOUNCE_MS)
         return 0;
     float t = (float)elapsed / BOUNCE_MS;
-    return (int)(26 * fabsf(sinf(t * 3.14159265f * 3)) * (1 - t));
+    return (int)(8 * fabsf(sinf(t * 3.14159265f * 3)) * (1 - t));
 }
 
 static bool dock_bouncing(void)
 {
     for (int i = 0; i < DOCK_COUNT; i++)
-        if (bounce_offset(i) || (bounce_start[i] && uptime_ms() - bounce_start[i] < BOUNCE_MS))
+        if (bounce_start[i] && uptime_ms() - bounce_start[i] < BOUNCE_MS)
             return true;
     return false;
 }
 
-static void draw_tooltip(int index, int center, int icon_top)
+static void draw_tooltip(const char *label, int center, int top)
 {
-    const char *label = dock_labels[index];
     int w = ui_text_width(&face_ui, label) + 22;
     int x = center - w / 2;
-    int y = icon_top - 34;
+    x = x < 4 ? 4 : x + w > screen.width - 4 ? screen.width - 4 - w : x;
+    int y = top - 36;
     ui_shadow(&screen, x, y, w, 26, 8, 10, 70, 2);
-    ui_round_tint(&screen, x, y, w, 26, 8, 0x1f1f23, 215);
+    ui_round_tint(&screen, x, y, w, 26, 8, 0x1f1f23, 230);
     ui_text(&screen, x + 11, y + 5, label, &face_ui, 0xf5f5f7);
 }
 
-static void draw_dock(void)
+static void draw_letter_tile(int x, int y, int size, const char *title)
 {
-    int sizes[DOCK_COUNT], lefts[DOCK_COUNT];
-    int width = dock_layout(sizes, lefts);
-    int x = (screen.width - width) / 2;
-    int y = dock_top();
-    ui_shadow(&screen, x, y, width, DOCK_HEIGHT, 22, 24, 90, 6);
-    ui_round_tint(&screen, x, y, width, DOCK_HEIGHT, 22, 0xffffff, 70);
-    ui_round_tint(&screen, x + 1, y + 1, width - 2, DOCK_HEIGHT / 2, 21, 0xffffff, 40);
-    ui_round_frame(&screen, x, y, width, DOCK_HEIGHT, 22, 0xe6e6ee);
-    int hover = dock_hover();
-    int baseline = y + DOCK_HEIGHT - 10;
-    for (int i = 0; i < DOCK_COUNT; i++) {
-        int top = baseline - sizes[i] - bounce_offset(i);
-        ui_icon_scaled(&screen, lefts[i], top, sizes[i], dock_icon(i));
-        if (dock_running(i)) {
-            ui_circle(&screen, lefts[i] + sizes[i] / 2 - 3, y + DOCK_HEIGHT - 7, 6, 0x101012);
-            ui_circle(&screen, lefts[i] + sizes[i] / 2 - 2, y + DOCK_HEIGHT - 6, 4, 0xf5f5f7);
+    uint32_t hash = 0;
+    for (const char *c = title; *c; c++)
+        hash = hash * 31 + (unsigned char)*c;
+    static const uint32_t colors[] = { 0x2f7cf6, 0x16a34a, 0xdc2626, 0x9333ea, 0xea580c, 0x0891b2 };
+    ui_round_rect(&screen, x, y, size, size, 8, colors[hash % 6]);
+    char letter[2] = { title[0] ? title[0] : '?', 0 };
+    ui_text_center(&screen, x, y + (size - face_ui_bold.ascent - face_ui_bold.descent) / 2, size, letter,
+                   &face_ui_bold, 0xffffff);
+}
+
+static void draw_tray(void)
+{
+    char time[16], date[24];
+    uint64_t now = local_time();
+    int64_t days = (int64_t)(now / 86400);
+    int64_t z = days + 719468;
+    int64_t era = z / 146097;
+    int64_t doe = z - era * 146097;
+    int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    int64_t mp = (5 * doy + 2) / 153;
+    int day = (int)(doy - (153 * mp + 2) / 5 + 1);
+    int month = (int)(mp < 10 ? mp + 3 : mp - 9);
+    format_time_of_day(time, sizeof(time), (int)(now % 86400));
+    format(date, sizeof(date), "%s %d %s", day_names[days % 7], day, month_names[month - 1]);
+    int top = taskbar_top();
+    int right = screen.width - 14;
+    int time_w = ui_text_width(&face_ui, time);
+    int date_w = ui_text_width(&face_small, date);
+    int clock_w = time_w > date_w ? time_w : date_w;
+    ui_text(&screen, right - time_w, top + 6, time, &face_ui, 0xf5f5f7);
+    ui_text(&screen, right - date_w, top + 26, date, &face_small, 0xc8c8d0);
+    int x = right - clock_w - 22;
+    struct flint_power_status power_now;
+    if (power_status(&power_now) == 0 && power_now.battery_present) {
+        char battery[32];
+        format(battery, sizeof(battery), "%u%%%s", power_now.battery_percent, power_now.charging ? " charging" : "");
+        x -= ui_text_width(&face_ui, battery);
+        ui_text(&screen, x, top + 15, battery, &face_ui,
+                power_now.battery_percent <= 15 && !power_now.charging ? 0xf87171 : 0xf5f5f7);
+        x -= 20;
+    }
+    struct flint_net_info net;
+    net_info(&net);
+    char status[48];
+    if (net.configured)
+        format_ip(status, sizeof(status), net.ip);
+    else
+        str_copy(status, net.present ? "connecting" : "offline", sizeof(status));
+    x -= ui_text_width(&face_ui, status);
+    ui_text(&screen, x, top + 15, status, &face_ui, 0xc8c8d0);
+}
+
+static void draw_taskbar(void)
+{
+    int top = taskbar_top();
+    ui_tint(&screen, 0, top, screen.width, TASKBAR_HEIGHT, 0x1c1c22, 215);
+    gfx_fill(&screen, 0, top, screen.width, 1, 0x3a3a46);
+    struct task_slot slots[1 + DOCK_COUNT + MAX_WINDOWS];
+    int left;
+    int count = task_slots(slots, &left);
+    int hover = task_hover(count, left);
+    struct window *focused = top_window();
+    for (int i = 0; i < count; i++) {
+        int x = left + i * TASK_SLOT;
+        int icon_x = x + (TASK_SLOT - TASK_ICON) / 2;
+        int icon_y = top + (TASKBAR_HEIGHT - TASK_ICON) / 2 - 1;
+        if (i == hover || (slots[i].kind == TASK_START && menu_open))
+            ui_round_tint(&screen, x + 2, top + 4, TASK_SLOT - 4, TASKBAR_HEIGHT - 8, 7, 0xffffff, 36);
+        struct window *target = 0;
+        if (slots[i].kind == TASK_START) {
+            draw_logo(&screen, icon_x, icon_y, TASK_ICON, logo_current());
+            continue;
+        }
+        if (slots[i].kind == TASK_PINNED) {
+            ui_icon_scaled(&screen, icon_x, icon_y - bounce_offset(slots[i].index), TASK_ICON,
+                           dock_icon(slots[i].index));
+            target = pinned_target(slots[i].index);
+        } else {
+            target = slots[i].window;
+            draw_letter_tile(icon_x, icon_y, TASK_ICON, target->title);
+        }
+        if (target) {
+            bool front = target == focused && target->visible;
+            int bar = front ? 16 : 6;
+            ui_round_rect(&screen, x + (TASK_SLOT - bar) / 2, top + TASKBAR_HEIGHT - 6, bar, 3, 1,
+                          front ? 0x60a5fa : 0x9a9aa6);
         }
     }
-    if (hover >= 0)
-        draw_tooltip(hover, lefts[hover] + sizes[hover] / 2, baseline - sizes[hover] - bounce_offset(hover));
+    draw_tray();
+    if (hover >= 0 && !menu_open) {
+        const char *label = slots[hover].kind == TASK_START  ? "Start"
+                            : slots[hover].kind == TASK_PINNED ? dock_labels[slots[hover].index]
+                                                               : slots[hover].window->title;
+        draw_tooltip(label, left + hover * TASK_SLOT + TASK_SLOT / 2, top);
+    }
+}
+
+static int start_left(void)
+{
+    int x = (screen.width - START_W) / 2;
+    return x < 8 ? 8 : x;
+}
+
+static int start_top(void)
+{
+    return taskbar_top() - START_H - 10;
+}
+
+static void start_cell(int index, int *x, int *y)
+{
+    *x = start_left() + 18 + (index % 3) * START_CELL_W;
+    *y = start_top() + 46 + (index / 3) * START_CELL_H;
+}
+
+static void power_button(int index, int *x, int *y)
+{
+    *x = start_left() + 18 + index * (POWER_W + 4);
+    *y = start_top() + START_H - 44;
+}
+
+static bool inside(int x, int y, int w, int h);
+
+static const char *const power_labels[] = { "Lock", "Log Out", "Sleep", "Restart", "Shut Down" };
+
+static void draw_menu(void)
+{
+    int x0 = start_left(), y0 = start_top();
+    ui_shadow(&screen, x0, y0, START_W, START_H, 12, 20, 110, 6);
+    ui_round_tint(&screen, x0, y0, START_W, START_H, 12, 0x24242c, 240);
+    ui_round_frame(&screen, x0, y0, START_W, START_H, 12, 0x40404c);
+    ui_text(&screen, x0 + 20, y0 + 16, "Apps", &face_ui_bold, 0xf5f5f7);
+    for (int i = 0; i < DOCK_COUNT; i++) {
+        int x, y;
+        start_cell(i, &x, &y);
+        if (inside(x, y, START_CELL_W, START_CELL_H))
+            ui_round_tint(&screen, x + 2, y, START_CELL_W - 4, START_CELL_H - 4, 8, 0xffffff, 30);
+        ui_icon_scaled(&screen, x + (START_CELL_W - 40) / 2, y + 10, 40, dock_icon(i));
+        ui_text_center(&screen, x, y + 56, START_CELL_W, dock_labels[i], &face_small, 0xe8e8ee);
+    }
+    int line_y = y0 + START_H - 92;
+    gfx_fill(&screen, x0 + 16, line_y, START_W - 32, 1, 0x40404c);
+    struct account *user = session_user();
+    draw_avatar(&screen, x0 + 20, line_y + 10, 28, user);
+    int name_end = ui_text(&screen, x0 + 58, line_y + 15, user->name, &face_ui_bold, 0xf5f5f7);
+    if (user->email[0]) {
+        const char *badge = account_admin(user) ? "vinbid admin" : "vinbid";
+        int badge_w = ui_text_width(&face_small, badge) + 16;
+        ui_round_rect(&screen, name_end + 10, line_y + 15, badge_w, 20, 10,
+                      account_admin(user) ? 0x2f7cf6 : 0x3a3a46);
+        ui_text(&screen, name_end + 18, line_y + 17, badge, &face_small, 0xffffff);
+    }
+    for (int i = 0; i < 5; i++) {
+        int x, y;
+        power_button(i, &x, &y);
+        bool hover = inside(x, y, POWER_W, 28);
+        ui_round_tint(&screen, x, y, POWER_W, 28, 7, 0xffffff, hover ? 46 : 18);
+        ui_text_center(&screen, x, y + 7, POWER_W, power_labels[i], &face_small, 0xf5f5f7);
+    }
 }
 
 #define TRAIL_POINTS 8
@@ -1117,10 +1219,69 @@ static void move_cursor(void)
         fb_present(screen.pixels, x0, y0, x1 - x0, y1 - y0);
 }
 
+static int development = -1;
+
+bool development_build(void)
+{
+    if (development < 0) {
+        char kind[16] = { 0 };
+        int fd = open("system/build.txt", 0);
+        if (fd >= 0) {
+            read(fd, kind, sizeof(kind) - 1);
+            close(fd);
+        }
+        development = !strncmp(kind, "development", 11);
+    }
+    return development;
+}
+
+#define WATERMARK_W 360
+#define WATERMARK_H 48
+
+static void draw_watermark(void)
+{
+    if (!development_build())
+        return;
+    static uint32_t *under;
+    if (!under)
+        under = malloc(WATERMARK_W * WATERMARK_H * 4);
+    if (!under)
+        return;
+    const char *title = "Development Build";
+    const char *note = "Do not share this build of flint.";
+    int text_w = ui_text_width(&face_ui_bold, title);
+    int note_w = ui_text_width(&face_small, note);
+    text_w = note_w > text_w ? note_w : text_w;
+    int w = text_w + vinbid_small.width + 10;
+    w = w > WATERMARK_W ? WATERMARK_W : w;
+    int x = screen.width - w - 28;
+    int y = screen.height - 112;
+    if (x < 0 || y < 0)
+        return;
+    for (int row = 0; row < WATERMARK_H; row++)
+        memcpy(&under[row * WATERMARK_W], &screen.pixels[(size_t)(y + row) * screen.width + x], (size_t)w * 4);
+    ui_icon(&screen, x, y + 6, &vinbid_small, 0);
+    int tx = x + vinbid_small.width + 10;
+    ui_text(&screen, tx, y, title, &face_ui_bold, 0xffffff);
+    ui_text(&screen, tx, y + 22, note, &face_small, 0xffffff);
+    for (int row = 0; row < WATERMARK_H; row++)
+        for (int column = 0; column < w; column++) {
+            uint32_t *pixel = &screen.pixels[(size_t)(y + row) * screen.width + x + column];
+            uint32_t below = under[row * WATERMARK_W + column];
+            if (*pixel == below)
+                continue;
+            uint32_t c = *pixel;
+            uint32_t level = ((c >> 16 & 0xff) * 77 + (c >> 8 & 0xff) * 150 + (c & 0xff) * 29) >> 8;
+            level = 128 + level / 2;
+            *pixel = ui_mix(below, level << 16 | level << 8 | level, 120);
+        }
+}
+
 static void render(void)
 {
     if (!session_active()) {
         session_draw();
+        draw_watermark();
         draw_cursor();
         fb_present(screen.pixels, 0, 0, screen.width, screen.height);
         return;
@@ -1132,12 +1293,12 @@ static void render(void)
         if (window->visible)
             draw_window(window, window == focused);
     }
-    draw_menu_bar();
-    draw_dock();
+    draw_taskbar();
     if (menu_open)
         draw_menu();
     if (file_dragging)
         draw_file_drag();
+    draw_watermark();
     draw_cursor();
     fb_present(screen.pixels, 0, 0, screen.width, screen.height);
 }
@@ -1202,23 +1363,32 @@ static void choose_menu(int item)
     }
 }
 
+static void click_dock(int index);
+
 static bool click_menu(void)
 {
     if (!menu_open)
         return false;
-    for (int i = 0; i < MENU_COUNT; i++) {
-        if (inside(menu_left(), menu_top(i), MENU_WIDTH, MENU_ROW)) {
-            choose_menu(i);
+    menu_open = false;
+    for (int i = 0; i < DOCK_COUNT; i++) {
+        int x, y;
+        start_cell(i, &x, &y);
+        if (inside(x, y, START_CELL_W, START_CELL_H)) {
+            click_dock(i);
             return true;
         }
     }
-    menu_open = false;
+    for (int i = 0; i < 5; i++) {
+        int x, y;
+        power_button(i, &x, &y);
+        if (inside(x, y, POWER_W, 28)) {
+            choose_menu(MENU_LOCK + i);
+            return true;
+        }
+    }
+    if (inside(start_left(), start_top(), START_W, START_H))
+        menu_open = true;
     return true;
-}
-
-static bool on_account_button(void)
-{
-    return mouse_y < MENU_HEIGHT && mouse_x > screen.width - 360;
 }
 
 static void open_browser(void)
@@ -1334,13 +1504,33 @@ static void click_windows(int buttons)
     }
 }
 
+static void click_task(struct task_slot *slot)
+{
+    if (slot->kind == TASK_START) {
+        menu_open = true;
+        return;
+    }
+    if (slot->kind == TASK_PINNED) {
+        click_dock(slot->index);
+        return;
+    }
+    struct window *window = slot->window;
+    if (window->visible && top_window() == window)
+        window->visible = false;
+    else
+        raise_window(window);
+}
+
 static bool mouse_needs_render(bool pressed, bool released, const struct flint_event *event)
 {
-    int hover = session_active() ? dock_hover() : -1;
+    struct task_slot slots[1 + DOCK_COUNT + MAX_WINDOWS];
+    int left;
+    int count = session_active() ? task_slots(slots, &left) : 0;
+    int hover = session_active() ? task_hover(count, left) : -1;
     bool hover_changed = hover != last_hover;
     last_hover = hover;
     bool was_near = near_dock;
-    near_dock = session_active() && mouse_near_dock();
+    near_dock = session_active() && mouse_on_taskbar();
     return pressed || released || event->wheel || dragging || captured || hover_changed || menu_open ||
            near_dock || was_near || (event->buttons & MOUSE_LEFT);
 }
@@ -1353,13 +1543,16 @@ static void click_desktop(int buttons)
     }
     if (click_menu())
         return;
-    int item = dock_hover();
-    if (item >= 0)
-        click_dock(item);
-    else if (on_account_button())
-        menu_open = true;
-    else if (mouse_y >= MENU_HEIGHT)
-        click_windows(buttons);
+    if (mouse_on_taskbar()) {
+        struct task_slot slots[1 + DOCK_COUNT + MAX_WINDOWS];
+        int left;
+        int count = task_slots(slots, &left);
+        int item = task_hover(count, left);
+        if (item >= 0)
+            click_task(&slots[item]);
+        return;
+    }
+    click_windows(buttons);
 }
 
 static void drop_into_terminal(const char *path)
@@ -1580,7 +1773,7 @@ static bool screen_blanking(void)
 static void tick(uint64_t *last_blink)
 {
     wobble_tick();
-    if (dock_bouncing())
+    if (dock_bouncing() || session_tick())
         dirty = true;
     uint64_t blink = uptime_ms() / 500;
     int minute = (int)(local_time() / 60 % 1440);

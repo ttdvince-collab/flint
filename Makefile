@@ -43,7 +43,7 @@ COMMON_SOURCES := $(wildcard common/*.c)
 KERNEL_SOURCES := $(wildcard kernel/*.c)
 USER_LIB_SOURCES := user/lib.c user/libc.c user/math.c user/libm.c user/terminal.c user/shell.c user/ui.c
 WEB_SOURCES := user/fallback.c user/network.c user/install.c user/jsengine.c user/dom.c user/script.c user/url.c user/http.c user/html.c user/css.c user/image.c user/accounts.c user/session.c \
-	user/settings.c user/wallpaper.c user/clock.c user/update.c user/store.c
+	user/settings.c user/wallpaper.c user/clock.c user/update.c user/store.c user/vinbid.c
 PROGRAMS := desktop fetch hello crash panic web browser edit view music js
 WEB_PROGRAMS := web browser desktop view js
 
@@ -60,6 +60,7 @@ STORE_APPS := calc snake
 STORE_BINARIES := $(addprefix store/,$(addsuffix .app,$(STORE_APPS)))
 ROOTFS_FILES := $(wildcard rootfs/*)
 
+DEV ?= 1
 VERSION := $(shell sed -n 's/.*FLINT_VERSION "\(.*\)".*/\1/p' include/flint/abi.h)
 UPDATE := flint-update.tar
 LAPTOP := flint-laptop.zip
@@ -218,7 +219,15 @@ firmware/%:
 	mkdir -p firmware
 	curl -fsSL -o $@ $(FIRMWARE_URL)/intel/iwlwifi/$*
 
-$(BUILD)/initrd.tar: $(PROGRAM_BINARIES) $(ROOTFS_FILES) assets/wallpaper-stars.jpg assets/profile-cat.png $(BUILD)/flint.elf limine.conf LICENSE \
+$(BUILD)/build-kind: FORCE
+	@mkdir -p $(BUILD)
+	@echo $(if $(filter 1,$(DEV)),development,release) > $@.new
+	@cmp -s $@.new $@ || mv $@.new $@
+	@rm -f $@.new
+
+FORCE:
+
+$(BUILD)/initrd.tar: $(BUILD)/build-kind $(PROGRAM_BINARIES) $(ROOTFS_FILES) assets/wallpaper-stars.jpg assets/profile-cat.png $(BUILD)/flint.elf limine.conf LICENSE \
 		limine/BOOTX64.EFI tools/laptop/limine.conf \
 		$(WIFI_FIRMWARE_FILES)
 	cp $(ROOTFS_FILES) $(BUILD)/rootfs/
@@ -235,6 +244,7 @@ $(BUILD)/initrd.tar: $(PROGRAM_BINARIES) $(ROOTFS_FILES) assets/wallpaper-stars.
 	cp LICENSE $(BUILD)/rootfs/system/license.txt
 	cp /usr/share/doc/fonts-unifont/copyright $(BUILD)/rootfs/system/license-unifont.txt
 	printf '%s\n' "$(VERSION)" > $(BUILD)/rootfs/system/version.txt
+	cp $(BUILD)/build-kind $(BUILD)/rootfs/system/build.txt
 	tar --format=ustar -cf $@ -C $(BUILD)/rootfs .
 
 $(LAPTOP): $(BUILD)/flint.elf $(BUILD)/initrd.tar limine/limine.h tools/laptop/install.ps1 tools/laptop/uninstall.ps1 \
@@ -245,7 +255,7 @@ $(LAPTOP): $(BUILD)/flint.elf $(BUILD)/initrd.tar limine/limine.h tools/laptop/i
 	cd $(BUILD) && $(PYTHON) -m zipfile -c ../$@ flint-laptop
 
 $(UPDATE): $(BUILD)/initrd.tar
-	tar --format=ustar -cf $@ -C $(BUILD)/rootfs ./bin ./system/version.txt ./system/license.txt ./readme.txt
+	tar --format=ustar -cf $@ -C $(BUILD)/rootfs ./bin ./system/version.txt ./system/build.txt ./system/license.txt ./readme.txt
 
 $(ISO): $(BUILD)/flint.elf $(BUILD)/initrd.tar limine.conf limine/limine.h
 	rm -rf $(BUILD)/iso

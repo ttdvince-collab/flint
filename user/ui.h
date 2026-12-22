@@ -33,7 +33,7 @@ extern const struct typeface face_ui, face_ui_bold, face_small, face_title, face
     face_text17, face_text21, face_display, face_mono, face_mono_bold;
 extern const struct icon icon_back, icon_forward, icon_reload, icon_home, icon_lock, icon_plus, dock_files,
     dock_terminal, dock_browser, dock_settings, dock_notes, dock_about, app_about_large, icon_file,
-    icon_image, icon_program, icon_save, icon_menu_logo, cursor_arrow, vinbid_small, vinbid_large;
+    icon_image, icon_program, icon_save, icon_menu_logo, icon_start_logo, cursor_arrow, vinbid_small, vinbid_large;
 
 #define UI_FIELD_MAX 64
 #define UI_FIELD_HEIGHT 30

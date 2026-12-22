@@ -37,6 +37,10 @@ bool wallpaper_thumbnail(const char *path, uint32_t *out, int width, int height)
 void session_init(void);
 bool session_active(void);
 void session_draw(void);
+enum vinbid_result { VINBID_OK, VINBID_NEED_CODE, VINBID_FAILED };
+enum vinbid_result vinbid_sign_in(const char *email, const char *password, const char *code, char *name,
+                                  size_t name_size, char *error, size_t error_size);
+bool session_tick(void);
 void session_key(int key);
 void session_click(void);
 void session_lock(void);
@@ -66,6 +70,8 @@ bool update_ready(void);
 bool update_installed(char *version, size_t size);
 void update_remove(char *status, size_t size);
 void factory_reset(void);
+int update_downgrade(char *status, size_t size);
+bool development_build(void);
 int store_refresh(char *status, size_t size);
 int store_count(void);
 const char *store_title(int index);
@@ -80,5 +86,8 @@ void settings_draw(int x, int y, int w, int h);
 void settings_click(int x, int y);
 bool settings_key(int key);
 void settings_scroll(int wheel);
+const char *logo_current(void);
+void logo_set(const char *choice);
+void draw_logo(struct surface *s, int x, int y, int size, const char *choice);
 bool effects_enabled(void);
 void effects_set(bool on);

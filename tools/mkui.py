@@ -211,6 +211,7 @@ def main():
     emit_icon(out, "icon_program", photopea_icon(f"{icons_dir}/program.png", 20))
     emit_icon(out, "icon_save", photopea_icon(f"{icons_dir}/save.png", 22))
     emit_icon(out, "icon_menu_logo", finish(app_about(18, logo_path), 18))
+    emit_icon(out, "icon_start_logo", finish(app_about(30, logo_path), 30))
     emit_icon(out, "cursor_arrow", cursor_image())
     emit_icon(out, "vinbid_small", company_mark(company_path, 22))
     emit_icon(out, "vinbid_large", company_mark(company_path, 40))

@@ -6,9 +6,15 @@
 #define SWITCH_SIZE 52
 #define POWER_WIDTH 96
 #define ZONE_ARROW 36
+#define CARD_W 560
+#define CARD_H 480
+#define CARD_PAD 60
+#define STEP_BUTTON 140
+#define GREETING_MS 2200
 
 enum session_state { SESSION_SETUP, SESSION_LOGIN, SESSION_ACTIVE };
 enum setup_field { SETUP_NAME, SETUP_PASSWORD, SETUP_CONFIRM, SETUP_FIELDS };
+enum setup_step { STEP_HELLO, STEP_NETWORK, STEP_INSTALL, STEP_ZONE, STEP_ACCOUNT, STEP_COUNT };
 
 struct photo_cache {
     char path[FLINT_NAME_MAX];
@@ -27,15 +33,22 @@ static struct photo_cache photos[ACCOUNTS_MAX + 8];
 static int photo_count;
 static bool zone_detected;
 static int detect_tries;
+static enum setup_step step;
 static uint64_t detect_next;
+static bool use_vinbid;
+static bool need_code;
+static bool adding;
+static bool locked_out;
+static char downgrade_status[96];
 
 static const uint32_t avatar_colors[] = { 0x3b82f6, 0x8b5cf6, 0xec4899, 0xf97316, 0x10b981, 0x06b6d4, 0xef4444 };
 
 static void reset_fields(void)
 {
     memset(fields, 0, sizeof(fields));
+    need_code = false;
     fields[SETUP_PASSWORD].secret = true;
-    fields[SETUP_CONFIRM].secret = true;
+    fields[SETUP_CONFIRM].secret = state == SESSION_SETUP && !use_vinbid;
     focus = state == SESSION_SETUP ? SETUP_NAME : SETUP_PASSWORD;
 }
 
@@ -44,6 +57,8 @@ void session_init(void)
     account_count = accounts_load(accounts, ACCOUNTS_MAX);
     state = account_count ? SESSION_LOGIN : SESSION_SETUP;
     current = 0;
+    step = STEP_HELLO;
+    use_vinbid = development_build();
     message[0] = 0;
     reset_fields();
 }
@@ -216,9 +231,19 @@ static int avatar_top(void)
     return screen.height / 2 - 150;
 }
 
+static int card_x(void)
+{
+    return center_x(CARD_W);
+}
+
+static int card_y(void)
+{
+    return (screen.height - CARD_H) / 2 - 20;
+}
+
 static int field_top(int index)
 {
-    int base = state == SESSION_SETUP ? screen.height / 2 - 70 : avatar_top() + 160;
+    int base = state == SESSION_SETUP ? card_y() + 140 : avatar_top() + 160;
     return base + index * (UI_FIELD_HEIGHT + 14);
 }
 
@@ -284,44 +309,109 @@ static void try_detect_zone(void)
     zone_detected = timezone_detect();
 }
 
-static void draw_zone_picker(void)
+static void draw_zone_picker(int top)
 {
-    int top = field_top(SETUP_FIELDS);
     int x = center_x(FIELD_WIDTH);
     ui_button(&screen, x, top, ZONE_ARROW, "\xe2\x80\xb9", false);
     ui_button(&screen, x + FIELD_WIDTH - ZONE_ARROW, top, ZONE_ARROW, "\xe2\x80\xba", false);
     char text[64];
     timezone_text(text, sizeof(text));
-    ui_text_center(&screen, x + ZONE_ARROW, top + 6, FIELD_WIDTH - ZONE_ARROW * 2, text, &face_ui, 0xffffff);
-    const char *hint = zone_detected ? "Time zone detected from your network" : "Pick your time zone with the arrows";
-    ui_text_center(&screen, 0, top + UI_FIELD_HEIGHT + 2, screen.width, hint, &face_small, 0xd1d5db);
+    ui_text_center(&screen, x + ZONE_ARROW, top + 6, FIELD_WIDTH - ZONE_ARROW * 2, text, &face_ui, 0x1d1d1f);
+    const char *hint = zone_detected ? "Detected from your network" : "Pick your time zone with the arrows";
+    ui_text_center(&screen, 0, top + UI_FIELD_HEIGHT + 10, screen.width, hint, &face_small, 0x6e6e73);
+}
+
+static const char *const greetings[] = { "hello", "hola", "bonjour", "ciao", "hallo", "ol\xc3\xa1", "hej", "salut" };
+
+static int next_top(void)
+{
+    return card_y() + CARD_H - CARD_PAD - UI_FIELD_HEIGHT + 20;
+}
+
+static void draw_hello(void)
+{
+    int count = (int)(sizeof(greetings) / sizeof(greetings[0]));
+    const char *word = greetings[(uptime_ms() / GREETING_MS) % (uint64_t)count];
+    int top = screen.height / 2 - 150;
+    ui_icon_scaled(&screen, center_x(96), top, 96, &app_about_large);
+    ui_text_center(&screen, 0, top + 130, screen.width, word, &face_display, 0xffffff);
+    ui_text_center(&screen, 0, top + 210, screen.width, "Welcome to flint", &face_ui, 0xd1d5db);
+    ui_button(&screen, center_x(200), top + 260, 200, "Get Started", true);
+}
+
+static void draw_steps(void)
+{
+    int dots = STEP_COUNT - 1;
+    int x = center_x(dots * 18 - 10);
+    for (int i = 0; i < dots; i++)
+        ui_circle(&screen, x + i * 18, card_y() + CARD_H + 18, 8, i + 1 == (int)step ? 0xffffff : 0x6b7280);
+}
+
+static void draw_card(const char *title, const char *subtitle)
+{
+    int x = card_x(), y = card_y();
+    ui_shadow(&screen, x, y, CARD_W, CARD_H, 18, 30, 120, 8);
+    ui_round_tint(&screen, x, y, CARD_W, CARD_H, 18, 0xffffff, 245);
+    ui_text_center(&screen, x, y + 36, CARD_W, title, &face_h2, 0x1d1d1f);
+    ui_text_center(&screen, x, y + 82, CARD_W, subtitle, &face_ui, 0x6e6e73);
+    ui_button(&screen, x + CARD_PAD, next_top(), STEP_BUTTON, "Back", false);
+    const char *next = step != STEP_ACCOUNT ? "Continue" : use_vinbid ? "Sign In" : "Create Account";
+    ui_button(&screen, x + CARD_W - CARD_PAD - STEP_BUTTON, next_top(), STEP_BUTTON, next, true);
+    draw_steps();
 }
 
 static void draw_setup(void)
 {
-    ui_text_center(&screen, 0, field_top(0) - 110, screen.width, "Welcome to flint", &face_h1, 0xffffff);
-    ui_text_center(&screen, 0, field_top(0) - 66, screen.width, "Create an account to get started", &face_ui,
-                   0xe5e7eb);
-    static const char *const placeholders[SETUP_FIELDS] = { "Name", "Password", "Confirm password" };
-    for (int i = 0; i < SETUP_FIELDS; i++)
-        ui_field_draw(&screen, center_x(FIELD_WIDTH), field_top(i), FIELD_WIDTH, &fields[i], placeholders[i],
-                      focus == i);
-    draw_zone_picker();
-    if (screen.width >= 1100) {
-        int panel_x = 48;
-        int panel_y = field_top(0) - 110;
-        ui_round_tint(&screen, panel_x - 20, panel_y - 18, 400, network_panel_height() + 30, 14, 0x000000, 90);
-        network_panel_draw(&screen, panel_x, panel_y, 360, true);
-        int install_x = screen.width - 48 - 360;
-        ui_round_tint(&screen, install_x - 20, panel_y - 18, 400, install_panel_height() + 30, 14, 0x000000, 90);
-        install_panel_draw(&screen, install_x, panel_y, 360, true);
+    if (step == STEP_HELLO) {
+        draw_hello();
+        return;
     }
-    int button_top = field_top(SETUP_FIELDS + 1) + 18;
-    ui_button(&screen, center_x(FIELD_WIDTH), button_top, FIELD_WIDTH, "Create Account", true);
-    if (!accounts_persistent())
-        ui_text_center(&screen, 0, button_top + 46, screen.width,
-                       "No FLINT disk found, so this account lasts until shutdown", &face_small, 0xd1d5db);
-    draw_message(button_top + 70);
+    int inner_x = card_x() + CARD_PAD;
+    int inner_w = CARD_W - CARD_PAD * 2;
+    if (step == STEP_NETWORK) {
+        draw_card("Connect to the Internet", "Pick a Wi-Fi network, or use a cable.");
+        network_panel_draw(&screen, inner_x, card_y() + 130, inner_w, false);
+    } else if (step == STEP_INSTALL) {
+        draw_card("Install flint", "Keep flint on this computer, or keep trying it.");
+        install_panel_draw(&screen, inner_x, card_y() + 130, inner_w, false);
+    } else if (step == STEP_ZONE) {
+        draw_card("Time Zone", "flint uses it for the clock.");
+        draw_zone_picker(card_y() + 190);
+    } else {
+        if (use_vinbid)
+            draw_card("Sign In with vinbid", "Use the email and password of your vinbid.store account.");
+        else
+            draw_card("Create Your Account", "You use it to log in to flint.");
+        static const char *const local_names[SETUP_FIELDS] = { "Name", "Password", "Confirm password" };
+        static const char *const vinbid_names[SETUP_FIELDS] = { "Email", "Password", "Authenticator code" };
+        int shown = use_vinbid && !need_code ? SETUP_CONFIRM : SETUP_FIELDS;
+        for (int i = 0; i < shown; i++)
+            ui_field_draw(&screen, center_x(FIELD_WIDTH), field_top(i), FIELD_WIDTH, &fields[i],
+                          use_vinbid ? vinbid_names[i] : local_names[i], focus == i);
+        if (!accounts_persistent())
+            ui_text_center(&screen, 0, field_top(SETUP_FIELDS) + 4, screen.width,
+                           "No FLINT disk found, so this account lasts until shutdown", &face_small, 0x6e6e73);
+        if (development_build())
+            ui_text_center(&screen, 0, field_top(SETUP_FIELDS) + 36, screen.width,
+                           "This development build needs an @vinbid.store account.", &face_small, 0x6e6e73);
+        else
+            ui_button(&screen, center_x(FIELD_WIDTH), field_top(SETUP_FIELDS) + 30, FIELD_WIDTH,
+                      use_vinbid ? "Make a flint Account Instead" : "Sign In with vinbid", false);
+    }
+    if (message[0])
+        ui_text_center(&screen, 0, next_top() - 34, screen.width, message, &face_ui_bold, 0xdc2626);
+}
+
+bool session_tick(void)
+{
+    static uint64_t last = 0;
+    if (state != SESSION_SETUP || step != STEP_HELLO)
+        return false;
+    uint64_t now = uptime_ms() / GREETING_MS;
+    if (now == last)
+        return false;
+    last = now;
+    return true;
 }
 
 static void draw_login(void)
@@ -329,12 +419,21 @@ static void draw_login(void)
     const struct account *account = &accounts[current];
     draw_avatar(&screen, center_x(112), avatar_top(), 112, account);
     ui_text_center(&screen, 0, avatar_top() + 122, screen.width, account->name, &face_h2, 0xffffff);
+    if (account->email[0])
+        ui_text_center(&screen, 0, avatar_top() + 156, screen.width,
+                       account_admin(account) ? "vinbid admin" : account->email, &face_small, 0xd1d5db);
     ui_field_draw(&screen, center_x(FIELD_WIDTH), field_top(SETUP_PASSWORD), FIELD_WIDTH,
-                  &fields[SETUP_PASSWORD], "Enter password", true);
-    ui_text_center(&screen, 0, field_top(SETUP_PASSWORD) + 40, screen.width, "Press Enter to log in", &face_small,
-                   0xd1d5db);
-    draw_message(field_top(SETUP_PASSWORD) + 62);
-    if (account_count < 2)
+                  &fields[SETUP_PASSWORD], "Enter password", focus == SETUP_PASSWORD);
+    int below = field_top(SETUP_PASSWORD) + 40;
+    if (need_code) {
+        ui_field_draw(&screen, center_x(FIELD_WIDTH), field_top(SETUP_CONFIRM), FIELD_WIDTH, &fields[SETUP_CONFIRM],
+                      "Authenticator code", focus == SETUP_CONFIRM);
+        below += UI_FIELD_HEIGHT + 14;
+    }
+    ui_text_center(&screen, 0, below, screen.width, "Press Enter to log in", &face_small, 0xd1d5db);
+    draw_message(below + 22);
+    ui_button(&screen, 24, power_top(), 200, "Add a vinbid Account", false);
+    if (account_count < 2 || need_code)
         return;
     for (int i = 0; i < account_count; i++) {
         int x = switcher_x(i);
@@ -349,22 +448,71 @@ static void draw_login(void)
     }
 }
 
+static bool inside(int x, int y, int w, int h);
+
+static int locked_button_top(void)
+{
+    return card_y() + CARD_H - CARD_PAD - UI_FIELD_HEIGHT;
+}
+
+static void draw_locked(void)
+{
+    int x = card_x(), y = card_y();
+    ui_shadow(&screen, x, y, CARD_W, CARD_H, 18, 30, 120, 8);
+    ui_round_tint(&screen, x, y, CARD_W, CARD_H, 18, 0xffffff, 245);
+    ui_icon_scaled(&screen, center_x(64), y + 40, 64, &vinbid_large);
+    ui_text_center(&screen, x, y + 124, CARD_W, "Development Build", &face_h2, 0x1d1d1f);
+    ui_text_center(&screen, x, y + 172, CARD_W, "This build of flint is only for vinbid staff.", &face_ui, 0x3a3a3c);
+    ui_text_center(&screen, x, y + 198, CARD_W, "Sign in with an @vinbid.store account to use it,", &face_ui,
+                   0x6e6e73);
+    ui_text_center(&screen, x, y + 222, CARD_W, "or go back to the newest flint release.", &face_ui, 0x6e6e73);
+    if (downgrade_status[0])
+        ui_text_center(&screen, x, y + 280, CARD_W, downgrade_status, &face_ui_bold, 0x2f7cf6);
+    ui_button(&screen, x + CARD_PAD, locked_button_top(), 200, "Use Another Account", false);
+    ui_button(&screen, x + CARD_W - CARD_PAD - 200, locked_button_top(), 200, "Downgrade Now", true);
+}
+
+static void click_locked(void)
+{
+    if (inside(card_x() + CARD_PAD, locked_button_top(), 200, UI_FIELD_HEIGHT)) {
+        locked_out = false;
+        downgrade_status[0] = 0;
+        if (state == SESSION_SETUP) {
+            step = STEP_ACCOUNT;
+            use_vinbid = true;
+            reset_fields();
+        } else {
+            session_lock();
+        }
+    } else if (inside(card_x() + CARD_W - CARD_PAD - 200, locked_button_top(), 200, UI_FIELD_HEIGHT)) {
+        update_downgrade(downgrade_status, sizeof(downgrade_status));
+    }
+}
+
 void session_draw(void)
 {
     wallpaper_draw(&screen);
-    ui_tint(&screen, 0, 0, screen.width, screen.height, 0x000000, 110);
-    draw_clock();
-    if (state == SESSION_SETUP) {
+    ui_tint(&screen, 0, 0, screen.width, screen.height, 0x000000, state == SESSION_SETUP ? 150 : 110);
+    if (locked_out) {
+        draw_locked();
+    } else if (state == SESSION_SETUP) {
         try_detect_zone();
         draw_setup();
-    }
-    else
+    } else {
+        draw_clock();
         draw_login();
+    }
     draw_footer();
 }
 
 static void finish_login(void)
 {
+    if (development_build() && !account_admin(&accounts[current])) {
+        locked_out = true;
+        message[0] = 0;
+        reset_fields();
+        return;
+    }
     seteuid(accounts[current].uid);
     state = SESSION_ACTIVE;
     message[0] = 0;
@@ -390,34 +538,159 @@ static void create_account(void)
     finish_login();
 }
 
+static enum vinbid_result ask_vinbid(const char *email, char *name, size_t size)
+{
+    str_copy(message, "Checking with vinbid...", sizeof(message));
+    desktop_present_now();
+    enum vinbid_result result = vinbid_sign_in(email, fields[SETUP_PASSWORD].text, fields[SETUP_CONFIRM].text, name,
+                                               size, message, sizeof(message));
+    if (result == VINBID_NEED_CODE) {
+        need_code = true;
+        focus = SETUP_CONFIRM;
+    }
+    return result;
+}
+
+static bool add_vinbid_account(const char *email, const char *display)
+{
+    char candidates[2][ACCOUNT_NAME_MAX];
+    str_copy(candidates[0], display, sizeof(candidates[0]));
+    str_copy(candidates[1], email, sizeof(candidates[1]));
+    for (char *c = candidates[1]; *c; c++)
+        if (*c == '@')
+            *c = 0;
+    char error[96];
+    for (int i = 0; i < 2; i++) {
+        if (!candidates[i][0] || !valid_name(candidates[i], error, sizeof(error)))
+            continue;
+        if (!session_add(candidates[i], fields[SETUP_PASSWORD].text, message, sizeof(message)))
+            return false;
+        str_copy(accounts[account_count - 1].email, email, ACCOUNT_EMAIL_MAX);
+        session_save();
+        current = account_count - 1;
+        return true;
+    }
+    str_copy(message, "An account with that name is already on this computer", sizeof(message));
+    return false;
+}
+
+static void sign_in_vinbid(void)
+{
+    char email[ACCOUNT_EMAIL_MAX];
+    str_copy(email, fields[SETUP_NAME].text, sizeof(email));
+    for (char *c = email; *c; c++)
+        if (*c >= 'A' && *c <= 'Z')
+            *c += 32;
+    bool has_at = false;
+    for (const char *c = email; *c; c++)
+        has_at |= *c == '@';
+    if (!has_at || !fields[SETUP_PASSWORD].text[0]) {
+        str_copy(message, "Type your vinbid email and password", sizeof(message));
+        return;
+    }
+    char name[ACCOUNT_NAME_MAX];
+    if (ask_vinbid(email, name, sizeof(name)) != VINBID_OK)
+        return;
+    if (development_build() && !vinbid_staff(email)) {
+        locked_out = true;
+        message[0] = 0;
+        reset_fields();
+        return;
+    }
+    for (int i = 0; i < account_count; i++) {
+        if (!strcmp(accounts[i].email, email)) {
+            account_set_password(&accounts[i], fields[SETUP_PASSWORD].text);
+            session_save();
+            current = i;
+            adding = false;
+            finish_login();
+            return;
+        }
+    }
+    if (!add_vinbid_account(email, name))
+        return;
+    adding = false;
+    finish_login();
+}
+
 static void try_login(void)
 {
-    if (account_check(&accounts[current], fields[SETUP_PASSWORD].text)) {
+    struct account *account = &accounts[current];
+    if (!need_code && account_check(account, fields[SETUP_PASSWORD].text)) {
         finish_login();
         return;
     }
-    str_copy(message, "Wrong password, try again", sizeof(message));
+    if (account->email[0] && fields[SETUP_PASSWORD].text[0]) {
+        char name[ACCOUNT_NAME_MAX];
+        enum vinbid_result result = ask_vinbid(account->email, name, sizeof(name));
+        if (result == VINBID_OK) {
+            account_set_password(account, fields[SETUP_PASSWORD].text);
+            session_save();
+            finish_login();
+        }
+        if (result != VINBID_FAILED)
+            return;
+    } else {
+        str_copy(message, "Wrong password, try again", sizeof(message));
+    }
     memset(fields[SETUP_PASSWORD].text, 0, sizeof(fields[SETUP_PASSWORD].text));
+    need_code = false;
+    focus = SETUP_PASSWORD;
+}
+
+static void step_back(void)
+{
+    message[0] = 0;
+    if (adding) {
+        adding = false;
+        use_vinbid = development_build();
+        session_lock();
+        return;
+    }
+    step--;
+}
+
+static void step_forward(void)
+{
+    message[0] = 0;
+    if (step == STEP_ACCOUNT) {
+        if (use_vinbid)
+            sign_in_vinbid();
+        else
+            create_account();
+        return;
+    }
+    step++;
+    if (step == STEP_ACCOUNT)
+        focus = SETUP_NAME;
 }
 
 void session_key(int key)
 {
-    if (state == SESSION_SETUP && network_panel_key(key))
+    if (locked_out)
         return;
-    if (state == SESSION_SETUP && install_panel_key(key)) {
-        if (install_panel_pending()) {
-            desktop_present_now();
-            install_panel_run();
+    if (state == SESSION_SETUP && step != STEP_ACCOUNT) {
+        if (step == STEP_NETWORK && network_panel_key(key))
+            return;
+        if (step == STEP_INSTALL && install_panel_key(key)) {
+            if (install_panel_pending()) {
+                desktop_present_now();
+                install_panel_run();
+            }
+            return;
         }
+        if (key == '\n')
+            step_forward();
         return;
     }
+    int shown = use_vinbid && !need_code ? SETUP_CONFIRM : SETUP_FIELDS;
     if (key == '\t' && state == SESSION_SETUP) {
-        focus = (focus + 1) % SETUP_FIELDS;
+        focus = (focus + 1) % shown;
     } else if (key == '\n') {
-        if (state == SESSION_SETUP && focus < SETUP_CONFIRM)
+        if (state == SESSION_SETUP && focus < shown - 1)
             focus++;
         else if (state == SESSION_SETUP)
-            create_account();
+            step_forward();
         else
             try_login();
     } else {
@@ -445,27 +718,69 @@ void session_click(void)
         power(POWER_OFF);
         return;
     }
+    if (locked_out) {
+        click_locked();
+        return;
+    }
     if (state == SESSION_SETUP) {
-        if (screen.width >= 1100 && network_panel_click(mouse_x - 48, mouse_y - (field_top(0) - 110), 360))
+        if (step == STEP_HELLO) {
+            if (inside(center_x(200), screen.height / 2 + 110, 200, UI_FIELD_HEIGHT))
+                step_forward();
             return;
-        if (screen.width >= 1100 &&
-            install_panel_click(mouse_x - (screen.width - 48 - 360), mouse_y - (field_top(0) - 110), 360)) {
-            if (install_panel_pending()) {
+        }
+        if (inside(card_x() + CARD_PAD, next_top(), STEP_BUTTON, UI_FIELD_HEIGHT)) {
+            step_back();
+            return;
+        }
+        if (inside(card_x() + CARD_W - CARD_PAD - STEP_BUTTON, next_top(), STEP_BUTTON, UI_FIELD_HEIGHT)) {
+            step_forward();
+            return;
+        }
+        int inner_x = card_x() + CARD_PAD;
+        int inner_w = CARD_W - CARD_PAD * 2;
+        if (step == STEP_NETWORK) {
+            network_panel_click(mouse_x - inner_x, mouse_y - (card_y() + 130), inner_w);
+        } else if (step == STEP_INSTALL) {
+            if (install_panel_click(mouse_x - inner_x, mouse_y - (card_y() + 130), inner_w) &&
+                install_panel_pending()) {
                 desktop_present_now();
                 install_panel_run();
             }
-            return;
+        } else if (step == STEP_ZONE) {
+            int zone_top = card_y() + 190;
+            if (inside(center_x(FIELD_WIDTH), zone_top, ZONE_ARROW, UI_FIELD_HEIGHT))
+                timezone_step(-1);
+            if (inside(center_x(FIELD_WIDTH) + FIELD_WIDTH - ZONE_ARROW, zone_top, ZONE_ARROW, UI_FIELD_HEIGHT))
+                timezone_step(1);
+        } else {
+            int shown = use_vinbid && !need_code ? SETUP_CONFIRM : SETUP_FIELDS;
+            for (int i = 0; i < shown; i++)
+                if (inside(center_x(FIELD_WIDTH), field_top(i), FIELD_WIDTH, UI_FIELD_HEIGHT))
+                    focus = i;
+            if (!development_build() &&
+                inside(center_x(FIELD_WIDTH), field_top(SETUP_FIELDS) + 30, FIELD_WIDTH, UI_FIELD_HEIGHT)) {
+                use_vinbid = !use_vinbid;
+                message[0] = 0;
+                reset_fields();
+            }
         }
-        for (int i = 0; i < SETUP_FIELDS; i++)
-            if (inside(center_x(FIELD_WIDTH), field_top(i), FIELD_WIDTH, UI_FIELD_HEIGHT))
-                focus = i;
-        int zone_top = field_top(SETUP_FIELDS);
-        if (inside(center_x(FIELD_WIDTH), zone_top, ZONE_ARROW, UI_FIELD_HEIGHT))
-            timezone_step(-1);
-        if (inside(center_x(FIELD_WIDTH) + FIELD_WIDTH - ZONE_ARROW, zone_top, ZONE_ARROW, UI_FIELD_HEIGHT))
-            timezone_step(1);
-        if (inside(center_x(FIELD_WIDTH), field_top(SETUP_FIELDS + 1) + 18, FIELD_WIDTH, UI_FIELD_HEIGHT))
-            create_account();
+        return;
+    }
+    if (inside(24, power_top(), 200, UI_FIELD_HEIGHT)) {
+        state = SESSION_SETUP;
+        step = STEP_ACCOUNT;
+        use_vinbid = true;
+        adding = true;
+        message[0] = 0;
+        reset_fields();
+        return;
+    }
+    if (need_code && inside(center_x(FIELD_WIDTH), field_top(SETUP_CONFIRM), FIELD_WIDTH, UI_FIELD_HEIGHT)) {
+        focus = SETUP_CONFIRM;
+        return;
+    }
+    if (inside(center_x(FIELD_WIDTH), field_top(SETUP_PASSWORD), FIELD_WIDTH, UI_FIELD_HEIGHT)) {
+        focus = SETUP_PASSWORD;
         return;
     }
     for (int i = 0; i < account_count && account_count > 1; i++) {

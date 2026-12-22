@@ -1,11 +1,11 @@
 #include "desktop.h"
 #include "http.h"
 
-#define RELEASES "https://api.github.com/repos/ttdvince-collab/flint/releases?per_page=10"
+#define RELEASES "https://api.github.com/repos/ttdvince-collab/flint/releases?per_page=30"
 #define DOWNLOAD "https://github.com/ttdvince-collab/flint/releases/download/%s/flint-update.tar"
 #define UPDATE_PATH "disk/update.tar"
 #define MARKER_PATH "system/installed-update.txt"
-#define RELEASES_MAX 10
+#define RELEASES_MAX 30
 #define TAG_MAX 24
 
 struct release {
@@ -34,14 +34,24 @@ static int version_value(const char *text)
     }
     int beta = 999;
     for (; *text; text++) {
-        if ((text[0] == 'b' || text[0] == 'B') && (text[1] == 'e' || text[1] == 'E') &&
-            (text[2] == 't' || text[2] == 'T') && (text[3] == 'a' || text[3] == 'A')) {
-            const char *n = text + 4;
+        if ((text[0] | 32) == 'd' && (text[1] | 32) == 'e' && (text[2] | 32) == 'v') {
+            const char *n = text + 3;
             while (*n == ' ' || *n == '-')
                 n++;
             beta = 0;
             while (*n >= '0' && *n <= '9')
                 beta = beta * 10 + *n++ - '0';
+            break;
+        }
+        if ((text[0] == 'b' || text[0] == 'B') && (text[1] == 'e' || text[1] == 'E') &&
+            (text[2] == 't' || text[2] == 'T') && (text[3] == 'a' || text[3] == 'A')) {
+            const char *n = text + 4;
+            while (*n == ' ' || *n == '-')
+                n++;
+            int number = 0;
+            while (*n >= '0' && *n <= '9')
+                number = number * 10 + *n++ - '0';
+            beta = 500 + number;
             break;
         }
     }
@@ -80,6 +90,14 @@ static int read_minimum(const char *start, const char *end)
     return value;
 }
 
+static bool development_tag(const char *tag)
+{
+    for (const char *c = tag; *c; c++)
+        if ((c[0] | 32) == 'd' && (c[1] | 32) == 'e' && (c[2] | 32) == 'v')
+            return true;
+    return false;
+}
+
 static void parse_releases(const char *body)
 {
     release_count = 0;
@@ -98,7 +116,7 @@ static void parse_releases(const char *body)
                 release->tag[used++] = *value;
             release->tag[used] = 0;
             release->minimum_mb = read_minimum(value, limit);
-            if (used)
+            if (used && (!development_tag(release->tag) || account_admin(session_user())))
                 release_count++;
         }
         cursor = next;
@@ -257,4 +275,31 @@ void factory_reset(void)
         unlink(names[i]);
     unlink(UPDATE_PATH);
     power(POWER_REBOOT);
+}
+
+int update_downgrade(char *status, size_t size)
+{
+    if (!disk_mounted()) {
+        str_copy(status, "Download the newest flint from github.com/ttdvince-collab/flint.", size);
+        return 0;
+    }
+    str_copy(status, "Looking for the newest release...", size);
+    desktop_present_now();
+    if (!update_refresh(status, size))
+        return 0;
+    selected = 0;
+    while (selected < release_count && version_value(releases[selected].tag) % 1000 != 999)
+        selected++;
+    if (selected == release_count) {
+        str_copy(status, "GitHub did not list a full release to go back to.", size);
+        selected = 0;
+        return 0;
+    }
+    int result = update_install(status, size, true);
+    if (result > 0) {
+        str_copy(status, "Restarting into the release...", size);
+        desktop_present_now();
+        power(POWER_REBOOT);
+    }
+    return result;
 }
