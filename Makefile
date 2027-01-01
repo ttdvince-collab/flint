@@ -41,11 +41,11 @@ BEARSSL_CFLAGS := -target x86_64-unknown-none-elf -std=gnu17 -O2 -w -ffreestandi
 
 COMMON_SOURCES := $(wildcard common/*.c)
 KERNEL_SOURCES := $(wildcard kernel/*.c)
-USER_LIB_SOURCES := user/lib.c user/libc.c user/math.c user/libm.c user/terminal.c user/shell.c user/ui.c
-WEB_SOURCES := user/fallback.c user/network.c user/install.c user/jsengine.c user/dom.c user/script.c user/url.c user/http.c user/html.c user/css.c user/image.c user/accounts.c user/session.c \
-	user/settings.c user/wallpaper.c user/clock.c user/update.c user/store.c user/vinbid.c
-PROGRAMS := desktop fetch hello crash panic web browser edit view music js
-WEB_PROGRAMS := web browser desktop view js
+USER_LIB_SOURCES := user/lib.c user/libc.c user/math.c user/libm.c user/terminal.c user/shell.c user/ui.c user/editor.c
+WEB_SOURCES := user/fallback.c user/network.c user/install.c user/jsengine.c user/dom.c user/script.c user/url.c user/tls13.c user/http.c user/html.c user/css.c user/image.c user/accounts.c user/session.c \
+	user/settings.c user/wallpaper.c user/clock.c user/update.c user/store.c user/vinbid.c user/fli.c
+PROGRAMS := desktop fetch hello crash panic web browser edit view music js appinstall runapp appmaker
+WEB_PROGRAMS := web browser desktop view js appinstall runapp appmaker
 
 ASSETS_C := $(BUILD)/assets.c
 UI_ASSETS_C := $(BUILD)/ui_assets.c
@@ -58,6 +58,7 @@ WEB_OBJECTS := $(patsubst %.c,$(BUILD)/user/%.o,$(WEB_SOURCES)) $(BUILD)/user/tr
 PROGRAM_BINARIES := $(addprefix $(BUILD)/rootfs/bin/,$(PROGRAMS))
 STORE_APPS := calc snake
 STORE_BINARIES := $(addprefix store/,$(addsuffix .app,$(STORE_APPS)))
+FLI_APPS := $(patsubst apps/%.txt,$(BUILD)/apps/%.fli,$(wildcard apps/*.txt))
 ROOTFS_FILES := $(wildcard rootfs/*)
 
 DEV ?= 1
@@ -65,13 +66,27 @@ VERSION := $(shell sed -n 's/.*FLINT_VERSION "\(.*\)".*/\1/p' include/flint/abi.
 UPDATE := flint-update.tar
 LAPTOP := flint-laptop.zip
 
-.PHONY: all run run-uefi clean distclean update laptop
+.PHONY: all run run-uefi clean distclean update laptop fli test test-tls test-fli test-session
 
 all: $(ISO) $(STORE_BINARIES)
 
 update: $(UPDATE)
 
 laptop: $(LAPTOP)
+
+fli: $(FLI_APPS)
+
+test: test-fli test-session
+	./tests/run.sh
+
+test-fli:
+	./tests/fli.sh
+
+test-session:
+	./tests/session.sh
+
+test-tls:
+	./tests/tls.sh
 
 limine/limine.h:
 	rm -rf limine
@@ -204,6 +219,10 @@ $(BUILD)/rootfs/bin/%: $(BUILD)/user/user/%.o $(BUILD)/libflint.a user/linker.ld
 store/%.app: $(BUILD)/user/user/%.o $(BUILD)/libflint.a user/linker.ld
 	mkdir -p $(dir $@)
 	$(LD) -nostdlib -static -z max-page-size=0x1000 -T user/linker.ld $< $(BUILD)/libflint.a -o $@
+
+$(BUILD)/apps/%.fli: apps/%.txt store/%.app tools/mkfli.py $(wildcard apps/*.png)
+	mkdir -p $(dir $@)
+	$(PYTHON) tools/mkfli.py $< store/$*.app $@ $(wildcard apps/$*.png)
 
 $(addprefix $(BUILD)/rootfs/bin/,$(WEB_PROGRAMS)): $(BUILD)/rootfs/bin/%: $(BUILD)/user/user/%.o $(BUILD)/libweb.a \
 		$(BUILD)/libbearssl.a $(BUILD)/libwebpdec.a $(BUILD)/libquickjs.a $(BUILD)/libflint.a user/linker.ld

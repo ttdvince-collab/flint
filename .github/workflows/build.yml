@@ -1,0 +1,65 @@
+name: Build and boot flint
+
+on:
+  push:
+    branches: ["dev/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the tools from the README
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q build-essential clang lld nasm xorriso git curl python3 python3-pil \
+            python3-fonttools fonts-inter fonts-jetbrains-mono fonts-unifont console-setup-linux ca-certificates \
+            qemu-system-x86 ovmf dosfstools mtools
+      - name: Build
+        run: |
+          make -j4 all
+          make -j4 update laptop fli
+          sha256sum flint.iso flint-update.tar flint-laptop.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flint
+          path: |
+            flint.iso
+            flint-update.tar
+            flint-laptop.zip
+      - name: Boot it and use it
+        run: |
+          sudo chmod 666 /dev/kvm || true
+          curl -fsSL -o old.iso https://github.com/ttdvince-collab/flint/releases/download/v1.0-dev2/flint.iso
+          python3 tests/boot.py flint.iso build/boot/tour > tour.txt 2>&1 & tour=$!
+          python3 tests/boot.py flint.iso build/boot/setup setup > setup.txt 2>&1 & setup=$!
+          python3 tests/boot.py old.iso build/boot/update flint-update.tar > update.txt 2>&1 & update=$!
+          bad=0
+          for name in tour setup update; do wait ${!name} || bad=1; echo "== $name"; cat $name.txt; done
+          exit $bad
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: boot
+          path: build/boot/*/shots
+
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CC: clang
+      # The tests end apps without freeing their memory, as flint does when an app exits.
+      ASAN_OPTIONS: detect_leaks=0
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -q && sudo apt-get install -y -q clang
+      - run: make test

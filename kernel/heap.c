@@ -45,6 +45,8 @@ static void *allocate(size_t size)
 
 void *kmalloc(size_t size)
 {
+    if (size > SIZE_MAX - ALIGNMENT)
+        return 0;
     size = (size + ALIGNMENT - 1) & ~(size_t)(ALIGNMENT - 1);
     spin_lock(&heap_lock);
     void *pointer = allocate(size);
@@ -60,18 +62,35 @@ void *kzalloc(size_t size)
     return pointer;
 }
 
+static void merge_next(struct block *block)
+{
+    struct block *next = block->next;
+    if (!next || !next->free)
+        return;
+    block->size += HEADER + next->size;
+    block->next = next->next;
+}
+
 void kfree(void *pointer)
 {
     if (!pointer)
         return;
     struct block *block = (struct block *)((uint8_t *)pointer - HEADER);
     spin_lock(&heap_lock);
-    block->free = true;
-    for (block = first_block; block; block = block->next) {
-        while (block->free && block->next && block->next->free) {
-            block->size += HEADER + block->next->size;
-            block->next = block->next->next;
-        }
+    struct block *previous = 0;
+    struct block *found = first_block;
+    while (found && found < block) {
+        previous = found;
+        found = found->next;
+    }
+    bool valid = found == block && !block->free;
+    if (valid) {
+        block->free = true;
+        merge_next(block);
+        if (previous && previous->free)
+            merge_next(previous);
     }
     spin_unlock(&heap_lock);
+    if (!valid)
+        kprintf("heap: ignored a bad free of %p\n", pointer);
 }

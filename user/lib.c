@@ -61,12 +61,44 @@ bool image_file(const char *name)
     return false;
 }
 
+bool app_file(const char *name)
+{
+    size_t length = strlen(name);
+    return length > 4 && !strcmp(name + length - 4, ".app");
+}
+
+static bool script_app(const char *path)
+{
+    char magic[4];
+    int fd = open(path, 0);
+    if (fd < 0)
+        return false;
+    bool script = read(fd, magic, 4) == 4 && memcmp(magic, "\x7f" "ELF", 4);
+    close(fd);
+    return script;
+}
+
+bool package_file(const char *name)
+{
+    size_t length = strlen(name);
+    return length > 4 && name[length - 4] == '.' && (name[length - 3] | 32) == 'f' && (name[length - 2] | 32) == 'l' &&
+           (name[length - 1] | 32) == 'i';
+}
+
 int open_file(const char *path)
 {
     size_t length = strlen(path);
-    if (length > 4 && !strcmp(path + length - 4, ".app"))
-        return spawn(path, path);
     char args[FLINT_NAME_MAX + 16];
+    if (app_file(path)) {
+        if (!script_app(path))
+            return spawn(path, path);
+        format(args, sizeof(args), "runapp %s", path);
+        return spawn("bin/runapp", args);
+    }
+    if (package_file(path)) {
+        format(args, sizeof(args), "appinstall %s", path);
+        return spawn("bin/appinstall", args);
+    }
     if (length > 4 && (path[length - 4] == '.') && (path[length - 3] | 32) == 'w' && (path[length - 2] | 32) == 'a' &&
         (path[length - 1] | 32) == 'v') {
         format(args, sizeof(args), "music %s", path);

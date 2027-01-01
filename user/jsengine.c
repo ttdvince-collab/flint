@@ -312,6 +312,14 @@ void js_engine_run_jobs(JSContext *ctx)
     deadline = 0;
 }
 
+JSValue js_engine_call(JSContext *ctx, JSValueConst function, int argc, JSValueConst *argv)
+{
+    deadline = uptime_ms() + budget_ms;
+    JSValue result = JS_Call(ctx, function, JS_UNDEFINED, argc, argv);
+    deadline = 0;
+    return result;
+}
+
 char *js_engine_eval(JSContext *ctx, const char *code, size_t length, const char *name, bool *failed)
 {
     char *terminated = malloc(length + 1);

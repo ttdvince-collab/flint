@@ -6,7 +6,8 @@
 #define DHCP_CLIENT_PORT 68
 #define DHCP_SERVER_PORT 67
 #define DNS_PORT 53
-#define DNS_LOCAL_PORT 49200
+#define DNS_PORT_BASE 20000
+#define DNS_PORT_COUNT 20000
 #define DNS_CACHE 8
 #define BROADCAST 0xffffffffu
 
@@ -37,6 +38,7 @@ static int dns_cache_next;
 static char dns_name[FLINT_NAME_MAX];
 static enum dns_state dns_state;
 static uint16_t dns_id;
+static uint16_t dns_port;
 static uint64_t dns_sent;
 static int dns_tries;
 static uint8_t receive_frame[2048];
@@ -252,6 +254,22 @@ static void dhcp_receive(const uint8_t *message, size_t length)
     }
 }
 
+static bool dns_valid_name(const char *name)
+{
+    size_t label = 0;
+    for (const char *c = name; *c; c++) {
+        if (*c != '.') {
+            if (++label > 63)
+                return false;
+            continue;
+        }
+        if (!label)
+            return false;
+        label = 0;
+    }
+    return name[0] != 0;
+}
+
 static void dns_send(void)
 {
     uint8_t query[FLINT_NAME_MAX + 32];
@@ -276,7 +294,7 @@ static void dns_send(void)
     at += 4;
     dns_sent = timer_ticks();
     dns_tries++;
-    udp_send(config.dns, DNS_LOCAL_PORT, DNS_PORT, query, at);
+    udp_send(config.dns, dns_port, DNS_PORT, query, at);
 }
 
 static size_t skip_name(const uint8_t *message, size_t length, size_t at)
@@ -304,7 +322,7 @@ static void dns_finish(uint32_t ip)
 
 static void dns_receive(const uint8_t *message, size_t length)
 {
-    if (dns_state != DNS_PENDING || length < 12 || get16(message) != dns_id)
+    if (dns_state != DNS_PENDING || length < 12 || get16(message) != dns_id || !(message[2] & 0x80))
         return;
     int answers = get16(message + 6);
     size_t at = skip_name(message, length, 12) + 4;
@@ -324,7 +342,7 @@ static void dns_receive(const uint8_t *message, size_t length)
     dns_finish(0);
 }
 
-static void udp_receive(const uint8_t *datagram, size_t length)
+static void udp_receive(uint32_t source, const uint8_t *datagram, size_t length)
 {
     if (length < 8)
         return;
@@ -334,7 +352,7 @@ static void udp_receive(const uint8_t *datagram, size_t length)
         return;
     if (port == DHCP_CLIENT_PORT)
         dhcp_receive(datagram + 8, size - 8);
-    else if (port == DNS_LOCAL_PORT)
+    else if (dns_state == DNS_PENDING && port == dns_port && source == config.dns && get16(datagram) == DNS_PORT)
         dns_receive(datagram + 8, size - 8);
 }
 
@@ -345,6 +363,8 @@ static void ip_receive(const uint8_t *packet, size_t length)
     size_t header = (size_t)(packet[0] & 15) * 4;
     size_t total = get16(packet + 2);
     if (header < IP_HEADER || total < header || total > length)
+        return;
+    if (get16(packet + 6) & 0x3fff)
         return;
     uint32_t destination = get32(packet + 16);
     if (config.ip && destination != config.ip && destination != BROADCAST)
@@ -366,14 +386,15 @@ static void ip_receive(const uint8_t *packet, size_t length)
         }
     }
     if (packet[9] == IP_PROTOCOL_UDP)
-        udp_receive(packet + header, total - header);
+        udp_receive(get32(packet + 12), packet + header, total - header);
     else if (packet[9] == IP_PROTOCOL_TCP && config.ip)
         tcp_receive(get32(packet + 12), packet + header, total - header);
 }
 
 static void start_dhcp(void)
 {
-    dhcp_xid = 0x464c0000u ^ (uint32_t)timer_ticks() ^ (uint32_t)config.mac[5] << 8;
+    memset(arp_table, 0, sizeof(arp_table));
+    random_fill((uint8_t *)&dhcp_xid, sizeof(dhcp_xid));
     dhcp_state = DHCP_SELECTING;
     dhcp_send(1);
 }
@@ -414,9 +435,7 @@ void net_init(void)
     str_copy(config.card, nic.name, sizeof(config.card));
     kprintf("net: %s at %x:%x:%x:%x:%x:%x, asking dhcp\n", nic.name, config.mac[0], config.mac[1], config.mac[2],
             config.mac[3], config.mac[4], config.mac[5]);
-    dhcp_xid = 0x464c0000u ^ (uint32_t)timer_ticks() ^ (uint32_t)config.mac[5] << 8;
-    dhcp_state = DHCP_SELECTING;
-    dhcp_send(1);
+    start_dhcp();
 }
 
 static void net_timer(void)
@@ -486,19 +505,24 @@ int net_resolve(const char *name, uint32_t *ip)
             return 1;
         }
     }
-    if (!config.configured || !name[0])
+    if (!dns_valid_name(name))
+        return -1;
+    if (!config.configured)
         return config.present ? 0 : -1;
     if (!strcmp(dns_name, name) && dns_state == DNS_FAILED) {
         dns_state = DNS_IDLE;
         dns_name[0] = 0;
         return -1;
     }
-    if (!strcmp(dns_name, name) && dns_state == DNS_PENDING)
+    if (dns_state == DNS_PENDING)
         return 0;
     str_copy(dns_name, name, sizeof(dns_name));
     dns_state = DNS_PENDING;
     dns_tries = 0;
-    dns_id++;
+    uint16_t random[2];
+    random_fill((uint8_t *)random, sizeof(random));
+    dns_id = random[0];
+    dns_port = (uint16_t)(DNS_PORT_BASE + random[1] % DNS_PORT_COUNT);
     dns_send();
     return 0;
 }

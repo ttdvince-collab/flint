@@ -132,7 +132,7 @@ void store_open(int index)
 {
     char path[FLINT_NAME_MAX];
     app_path(index, path, sizeof(path));
-    spawn(path, apps[index].name);
+    open_file(path);
 }
 
 void store_remove(int index, char *status, size_t size)

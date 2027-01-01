@@ -238,8 +238,12 @@ bool vmm_map_fresh(uint64_t space, uint64_t virt, size_t length)
         if (vmm_translate(space, page))
             continue;
         uint64_t phys = pmm_alloc();
-        if (!phys || !vmm_map(space, page, phys, PTE_WRITE | PTE_USER))
+        if (!phys)
             return false;
+        if (!vmm_map(space, page, phys, PTE_WRITE | PTE_USER)) {
+            pmm_free(phys);
+            return false;
+        }
     }
     return true;
 }

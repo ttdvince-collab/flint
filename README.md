@@ -8,6 +8,13 @@ framebuffer, runs programs in ring 3 with separate address spaces, talks to the 
 through its own TCP/IP stack, browses real HTTPS websites, and hosts a graphical desktop that
 runs as an ordinary user process.
 
+> **About AI:** the text that explains flint, like this README, was written with AI. The kernel
+> itself was not: everything up to 1.0 Dev 2 was written by us, in chunks, over months. 1.0 Dev 3 is
+> the first build where AI helped with code: the bug fixes, tests and TLS 1.3 listed below.
+
+> **Updates will take longer from now on.** flint was built in chunks, and we have run out of
+> finished chunks to release, so new versions will come out more slowly.
+
 <p align="center"><img src="docs/login.png" width="800" alt="flint account setup screen over the star wallpaper"></p>
 <p align="center"><img src="docs/browser.png" width="800" alt="flint browser showing Google"></p>
 <p align="center"><img src="docs/desktop.png" width="800" alt="flint settings app with the account page"></p>
@@ -21,6 +28,33 @@ for PNG, JPEG, GIF and BMP, nanosvg for SVG, libwebp's decoder for WebP and the 
 JavaScript engine. All the icons
 were drawn for flint in Photopea (`assets/dock/` and `assets/icons/`). The Inter and JetBrains Mono fonts are turned
 into bitmaps at build time.
+
+## The big one: flint 1.0
+
+1.0 is the biggest flint update so far and took months of work. It is still a development build.
+
+New in 1.0 Dev 1 and Dev 2: a taskbar and start menu, new setup screens, new app icons, a logo
+changer, vinbid accounts and the dunes wallpaper.
+
+New in 1.0 Dev 3:
+
+- **App Maker**, an app for making apps inside flint, in JavaScript.
+- **.fli apps**: one file that installs an app, like an `.ipa` or `.apk`.
+- **Stay logged in** with a vinbid account after a restart, until you lock the screen or log out.
+- **Scrolling Wi-Fi list** in setup and Settings, so every network can be picked, with the wheel, the
+  scroll bar or the arrow keys. In setup it no longer covers the buttons.
+- **TLS 1.3** in the browser, with X25519 and P-256, ChaCha20-Poly1305 and AES-GCM. Sites that only
+  have TLS 1.2 still work, and flint refuses a connection that something on the way tried to weaken.
+- **Lost files fixed.** Once a FLINT disk held more than about 42 files with long names, newer ones
+  were gone after a restart. They are kept now, and files hidden by the old bug show up again.
+- Files a program left open are saved when it exits.
+- A crash inside the kernel shows the panic screen instead of freezing the computer.
+- Programs can no longer write over kernel memory through the screen and window calls, crash the
+  kernel with a broken program file, take over other people's files, or plant a fake update.
+- Safer networking: random DNS and TCP numbers, fake DNS answers and connection resets are ignored,
+  and uploads no longer get stuck when the other side is busy.
+- Stronger random numbers, made with ChaCha20.
+- `make test` checks the kernel code without booting it.
 
 ## What it does
 
@@ -37,9 +71,9 @@ into bitmaps at build time.
 | Syscalls | `int 0x80`: files, processes, clock, randomness, memory, framebuffer, input, console, system info, DNS, TCP and app windows |
 | Filesystem | in-memory filesystem loaded from a USTAR initrd, plus `disk/` for files on a FAT32 volume labeled FLINT: they load at boot and are written back when a program closes them |
 | Sound | Intel High Definition Audio controllers (the codec path is set up from its widget graph), 44.1 kHz stereo 16-bit output, and a Music app that plays WAV files |
-| Wi-Fi | Settings > Network and first-run setup show the connection, the Wi-Fi chip, a network list and a password box; Intel AX210/AX211/8265/8260 firmware start (no scanning or connecting yet) |
+| Wi-Fi | Settings > Network and first-run setup show the connection, the Wi-Fi chip, a network list and a password box; Intel 7000, 8000 and 9000 families, AX200, AX201, AX210 and AX211: scanning, WPA2 networks and saved networks that join at boot |
 | Network | Intel e1000 and e1000e family (82540 through I219), Realtek RTL8111/8168/8169, USB phone tethering (CDC NCM, CDC ECM and RNDIS, plugged in at boot or later), Ethernet, ARP, IPv4, UDP, DHCP client, DNS resolver, TCP client with retransmission |
-| Web | HTTP/1.1 and HTTPS (TLS 1.2 through BearSSL, certificates checked against the Mozilla roots), kept-alive connections, gzip, redirects, chunked transfers, GET and POST forms, an HTML layout engine with proportional fonts, links, headings, lists, code, tables, PNG/JPEG/GIF/BMP/SVG/WebP images including inline SVG, and a CSS engine with variables, `clamp()`, `vw` units, modern media queries such as `(width>=1012px)`, colors, gradients, font sizes and weights, alignment, margins, padding, centered page widths, borders, side-by-side flex and grid columns (`grid-template-columns`, `grid-column`, named `grid-template-areas`), closed `<details>` menus and visually hidden elements |
+| Web | HTTP/1.1 and HTTPS (TLS 1.3, and TLS 1.2 through BearSSL, certificates checked against the Mozilla roots), kept-alive connections, gzip, redirects, chunked transfers, GET and POST forms, an HTML layout engine with proportional fonts, links, headings, lists, code, tables, PNG/JPEG/GIF/BMP/SVG/WebP images including inline SVG, and a CSS engine with variables, `clamp()`, `vw` units, modern media queries such as `(width>=1012px)`, colors, gradients, font sizes and weights, alignment, margins, padding, centered page widths, borders, side-by-side flex and grid columns (`grid-template-columns`, `grid-column`, named `grid-template-areas`), closed `<details>` menus and visually hidden elements |
 | JavaScript | QuickJS (ES2023 with classes, async/await, BigInt, regular expressions, Proxy) running page scripts: inline and external `<script>` tags, `document.write`, a document model with `getElementById`, `querySelector(All)` and CSS selectors, `createElement`, `innerHTML`, `textContent`, attributes, `classList`, `style`, `dataset`, events with bubbling (`addEventListener`, `onclick`, `DOMContentLoaded`, `load`, clicks, typing, form submit), timers, ES modules (`import`, `export`, import maps, dynamic `import()`), `requestAnimationFrame`, `fetch` and `XMLHttpRequest`, `localStorage`, `location`, `history`, `URL`, `JSON`, `atob`/`btoa` and a small `Intl`; the page redraws when scripts change it, and the `js` command runs JavaScript in the terminal |
 | Desktop | userspace compositor with anti-aliased Inter and JetBrains Mono text, rounded windows with soft shadows, close, minimize and zoom buttons, a translucent menu bar with the date, network address and an account menu, a magnifying dock with macOS-style icons drawn in Photopea and launch bounce, wobbly windows that bend while you drag them, a terminal with ANSI colors and UTF-8, Files (with Home, Applications, System and Disk places), Notes (a text editor), Preview (an image viewer), Settings and About. Nothing opens by itself at startup, and moving the mouse only redraws the cursor |
 | Accounts | first-run setup and a login screen, file permissions (every file has an owner and is private, shared or public; programs run as the account that started them; system files and passwords are protected; `chmod`, `whoami` and `ls` show and change them), passwords stored as salted SHA-256 (2000 rounds), several accounts, account photos from any picture in your files, renaming, changing passwords, lock screen and log out |
@@ -114,6 +148,12 @@ On first boot flint asks you to create an account. With a FLINT disk the account
 flint shows a login screen on the next boot. Click your name in the menu bar for Settings, Lock
 Screen, Log Out, Restart and Shut Down.
 
+If you log in with a vinbid account, flint stays logged in: after a restart or shutdown it opens
+your desktop without asking for the password. This needs a FLINT disk. flint remembers which account
+to open, never the password. Anyone who can turn on the computer gets into your account, so use Lock
+Screen or Log Out before you leave it. After either one, flint asks for the password again, even if
+it is restarted. Accounts made only on flint always ask.
+
 Setup also picks your time zone. Once the network is up flint asks ip-api.com which time zone
 your connection is in (this sends your IP address to that service); you can also pick one with the
 arrows, here or later in Settings > General.
@@ -132,6 +172,43 @@ Settings > General has three more parts:
 Settings > App Store lists the apps in `store/apps.txt` on GitHub (a Calculator and Snake for
 now). Install downloads the app from the repository onto the FLINT disk as `<name>.app`; it then
 shows up in Files under Applications, and Open and Remove are in the App Store.
+
+### .fli apps
+
+A `.fli` is a flint app in one file, like an `.ipa` or `.apk`. Open one from Files, with
+`open disk/game.fli` in the terminal, or by clicking a link to one in the browser. flint shows what
+the app is called, its version, who it says made it and what it can do, and installs it only when
+you press Install. It then shows up in Files under Applications. To remove it, type
+`rm disk/<name>.app`.
+
+There are two kinds:
+
+- JavaScript apps. They only get a window, the mouse and keyboard, and a save file of their own.
+  They cannot open your files or go online.
+- Programs compiled for flint. They can do anything your account can, and the installer warns about
+  that.
+
+Inside, a `.fli` is a tar archive with `app.txt` (the details and a SHA-256 checksum), then `main.js`
+or `program`, and an optional `icon.png`. The checksum catches damaged files. It does not prove who
+made the app, so only install apps you trust. The limit is 8 MB. `make fli` packs the store apps, and
+`tools/mkfli.py app.txt main.js game.fli` packs your own.
+
+### App Maker
+
+App Maker, in the start menu, makes apps inside flint. Pick an example or write your own JavaScript,
+press Run to try it, Save to get a `.fli` you can share, and Install to add it to flint. Help lists
+the commands. A whole app can be this short:
+
+```js
+let count = load("count", 0)
+
+function draw() {
+    text("Clicks: " + count, 24, 24, 28, "blue")
+    button("Click me", 24, 90, 140, () => save("count", ++count))
+}
+```
+
+If an app has a mistake in it, its window shows what went wrong and on which line.
 
 The Music app (type `music`, or open a `.wav` file from Files) plays 8-bit and 16-bit WAV files
 at any sample rate through an Intel HD Audio card. In
@@ -202,11 +279,20 @@ common/    string, formatting and drawing code shared by kernel and userspace
 include/   headers shared by kernel and userspace, including the syscall ABI
 user/      userspace runtime, desktop, shell, terminal, web stack, browser and programs
 rootfs/    files copied into the initrd
+tests/     checks that run on the build computer (`make test`, `make test-tls`)
 tools/     build-time generators for the fonts, icons, logo images and ASCII logo
 assets/    the flint logo
 ```
 
 ## Tested
+
+1.0 Dev 3: `make test` runs the disk, memory, permission, window and network code on the build
+computer, and `make test-tls` loads real websites through the TLS 1.3 code.
+`make test` also checks logging in and staying logged in over acted-out restarts. It installs good,
+damaged and oversized `.fli` files, and uses App Maker and the apps it makes with scripted clicks and
+keys. `tests/boot.py` starts the real ISO in QEMU and makes, installs and opens an app, loads a website,
+restarts, locks the screen, walks through setup and updates from 1.0 Dev 2. GitHub runs all of this for
+every push to a `dev/` branch. The Wi-Fi list was only tried with made-up networks.
 
 Everything below was run in QEMU 11.1 (`-M q35 -m 512M`):
 
@@ -257,17 +343,16 @@ full speed), and machines with more than one xHCI controller.
   program started by an account runs as that account. Without a FLINT disk, accounts and file
   owners last until shutdown.
 - Devices plugged into a hub after boot are not noticed until the hub itself is replugged.
-  USB sticks must be plugged in before boot. USB audio has no driver. Wi-Fi is in progress: flint finds Intel Wi-Fi chips, and on AX210, AX211,
-  8265 and 8260 it loads Intel's firmware and starts it, with the step it reached shown in Settings > Network.
-  Scanning, connecting and WPA2 are not written yet, other Intel chips are only recognized, and other
-  brands (Realtek, MediaTek, Qualcomm, Broadcom) are not recognized at all. None of the Wi-Fi code has
+  USB sticks must be plugged in before boot. USB audio has no driver. Wi-Fi works with Intel chips only, on open and WPA2 networks; other
+  brands (Realtek, MediaTek, Qualcomm, Broadcom) are not recognized. None of the Wi-Fi code has
   run on a real chip yet. USB tethering was tested with QEMU's RNDIS device only; CDC NCM (most
   current Android phones) and CDC ECM have not been tried, and iPhones use their own protocol, which flint does not speak.
 - Only the first FAT32 volume labeled FLINT is used (or, on a laptop kit install with none, the `flint` folder on the EFI partition), only that one folder, and at most 24 MB of
   it is loaded at boot (8 MB per file).
-- TLS is version 1.2 through BearSSL. Sites that only accept TLS 1.3 will not load.
-- The fonts cover Latin, Greek and Cyrillic. Other scripts and emoji show as a replacement
-  mark.
+- TLS 1.3 has no session resumption, and servers that ask for a second hello (HelloRetryRequest) do not
+  load.
+- The fonts cover Latin, Greek and Cyrillic, with GNU Unifont for other scripts. Emoji may show as a
+  replacement mark.
 - The clock reads the CMOS RTC as UTC. A machine whose RTC is set to local time will see
   certificate dates shifted by that offset.
 - Without RDRAND, TLS randomness comes from interrupt timing only, which is weaker. Start

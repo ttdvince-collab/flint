@@ -36,6 +36,7 @@ void picture_list_add(const char *key, const char *path);
 bool wallpaper_thumbnail(const char *path, uint32_t *out, int width, int height);
 
 void session_init(void);
+void session_resume(void);
 bool session_active(void);
 void session_draw(void);
 enum vinbid_result { VINBID_OK, VINBID_NEED_CODE, VINBID_FAILED };
@@ -44,6 +45,7 @@ enum vinbid_result vinbid_sign_in(const char *email, const char *password, const
 bool session_tick(void);
 void session_key(int key);
 void session_click(void);
+void session_scroll(int wheel);
 void session_lock(void);
 const char *session_user_name(uint32_t uid);
 struct account *session_user(void);
@@ -87,6 +89,7 @@ void settings_draw(int x, int y, int w, int h);
 void settings_click(int x, int y);
 bool settings_key(int key);
 void settings_scroll(int wheel);
+bool settings_tick(void);
 const char *logo_current(void);
 void logo_set(const char *choice);
 void draw_logo(struct surface *s, int x, int y, int size, const char *choice);

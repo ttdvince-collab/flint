@@ -344,6 +344,7 @@ uint64_t clock_unix_time(void);
 bool clock_has_rdrand(void);
 void entropy_add(uint64_t value);
 void random_fill(uint8_t *buffer, size_t length);
+void chacha20_block(const uint32_t input[16], uint32_t output[16]);
 
 int window_create(int owner, const char *title, int width, int height);
 int window_destroy(int id, int owner);
