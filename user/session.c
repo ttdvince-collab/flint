@@ -8,6 +8,8 @@
 #define ZONE_ARROW 36
 #define CARD_W 560
 #define CARD_H 480
+#define NETWORK_CARD_H 620
+#define PANEL_TOP 130
 #define CARD_PAD 60
 #define STEP_BUTTON 140
 #define GREETING_MS 2200
@@ -248,9 +250,18 @@ static int card_x(void)
     return center_x(CARD_W);
 }
 
+/* The network step gets a taller card so more Wi-Fi networks fit, as long as the footer stays clear. */
+static int card_h(void)
+{
+    int room = screen.height - 180;
+    if (state != SESSION_SETUP || step != STEP_NETWORK || locked_out || room < CARD_H)
+        return CARD_H;
+    return room < NETWORK_CARD_H ? room : NETWORK_CARD_H;
+}
+
 static int card_y(void)
 {
-    return (screen.height - CARD_H) / 2 - 20;
+    return (screen.height - card_h()) / 2 - 20;
 }
 
 static int field_top(int index)
@@ -337,7 +348,7 @@ static const char *const greetings[] = { "hello", "hola", "bonjour", "ciao", "ha
 
 static int next_top(void)
 {
-    return card_y() + CARD_H - CARD_PAD - UI_FIELD_HEIGHT + 20;
+    return card_y() + card_h() - CARD_PAD - UI_FIELD_HEIGHT + 20;
 }
 
 static void draw_hello(void)
@@ -356,14 +367,14 @@ static void draw_steps(void)
     int dots = STEP_COUNT - 1;
     int x = center_x(dots * 18 - 10);
     for (int i = 0; i < dots; i++)
-        ui_circle(&screen, x + i * 18, card_y() + CARD_H + 18, 8, i + 1 == (int)step ? 0xffffff : 0x6b7280);
+        ui_circle(&screen, x + i * 18, card_y() + card_h() + 18, 8, i + 1 == (int)step ? 0xffffff : 0x6b7280);
 }
 
 static void draw_card(const char *title, const char *subtitle)
 {
     int x = card_x(), y = card_y();
-    ui_shadow(&screen, x, y, CARD_W, CARD_H, 18, 30, 120, 8);
-    ui_round_tint(&screen, x, y, CARD_W, CARD_H, 18, 0xffffff, 245);
+    ui_shadow(&screen, x, y, CARD_W, card_h(), 18, 30, 120, 8);
+    ui_round_tint(&screen, x, y, CARD_W, card_h(), 18, 0xffffff, 245);
     ui_text_center(&screen, x, y + 36, CARD_W, title, &face_h2, 0x1d1d1f);
     ui_text_center(&screen, x, y + 82, CARD_W, subtitle, &face_ui, 0x6e6e73);
     ui_button(&screen, x + CARD_PAD, next_top(), STEP_BUTTON, "Back", false);
@@ -382,7 +393,8 @@ static void draw_setup(void)
     int inner_w = CARD_W - CARD_PAD * 2;
     if (step == STEP_NETWORK) {
         draw_card("Connect to the Internet", "Pick a Wi-Fi network, or use a cable.");
-        network_panel_draw(&screen, inner_x, card_y() + 130, inner_w, false);
+        network_panel_draw(&screen, inner_x, card_y() + PANEL_TOP, inner_w, next_top() - 10 - card_y() - PANEL_TOP,
+                           false);
     } else if (step == STEP_INSTALL) {
         draw_card("Install flint", "Keep flint on this computer, or keep trying it.");
         install_panel_draw(&screen, inner_x, card_y() + 130, inner_w, false);
@@ -417,6 +429,8 @@ static void draw_setup(void)
 bool session_tick(void)
 {
     static uint64_t last = 0;
+    if (state == SESSION_SETUP && step == STEP_NETWORK && !locked_out)
+        return network_panel_tick();
     if (state != SESSION_SETUP || step != STEP_HELLO)
         return false;
     uint64_t now = uptime_ms() / GREETING_MS;
@@ -738,6 +752,12 @@ static bool inside(int x, int y, int w, int h)
     return mouse_x >= x && mouse_x < x + w && mouse_y >= y && mouse_y < y + h;
 }
 
+void session_scroll(int wheel)
+{
+    if (state == SESSION_SETUP && step == STEP_NETWORK && !locked_out)
+        network_panel_scroll(wheel > 0 ? 2 : -2);
+}
+
 void session_click(void)
 {
     if (inside(power_x(-1), power_top(), POWER_WIDTH, UI_FIELD_HEIGHT)) {
@@ -774,7 +794,7 @@ void session_click(void)
         int inner_x = card_x() + CARD_PAD;
         int inner_w = CARD_W - CARD_PAD * 2;
         if (step == STEP_NETWORK) {
-            network_panel_click(mouse_x - inner_x, mouse_y - (card_y() + 130), inner_w);
+            network_panel_click(mouse_x - inner_x, mouse_y - (card_y() + PANEL_TOP), inner_w);
         } else if (step == STEP_INSTALL) {
             if (install_panel_click(mouse_x - inner_x, mouse_y - (card_y() + 130), inner_w) &&
                 install_panel_pending()) {

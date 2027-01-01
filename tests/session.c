@@ -9,6 +9,7 @@ void _exit(int);
 
 #include "desktop.h"
 #include "http.h"
+#include "network.h"
 
 static struct { char name[64]; char data[8192]; size_t size; } files[8];
 static int opened;
@@ -65,7 +66,8 @@ uint32_t become_system(void) { uint32_t saved = user; user = FLINT_ROOT; return 
 void return_from_system(uint32_t saved) { user = saved; }
 void sysinfo(struct flint_sysinfo *info) { memset(info, 0, sizeof(*info)); info->disk_mounted = disk; }
 void random_bytes(void *out, size_t size) { memset(out, 7, size); }
-uint64_t uptime_ms(void) { return 1000; }
+static uint64_t now = 1000;
+uint64_t uptime_ms(void) { return now; }
 void net_info(struct flint_net_info *info) { memset(info, 0, sizeof(*info)); }
 void power(enum flint_power action) {}
 bool power_safe_mode(void) { return true; }
@@ -80,9 +82,30 @@ void timezone_step(int direction) {}
 void timezone_text(char *out, size_t size) { str_copy(out, "UTC", size); }
 uint64_t local_time(void) { return 0; }
 void format_time_of_day(char *out, size_t size, int seconds) { str_copy(out, "12:00", size); }
-void network_panel_draw(struct surface *s, int x, int y, int width, bool dark) {}
-bool network_panel_click(int x, int y, int width) { return false; }
-bool network_panel_key(int key) { return false; }
+static int wifi_count, wifi_first;
+static struct flint_wifi_connect joined;
+int wifi_info(struct flint_wifi_info *info)
+{
+    memset(info, 0, sizeof(*info));
+    info->state = wifi_count ? WIFI_READY : WIFI_ABSENT;
+    strcpy(info->chip, "Intel AX211");
+    snprintf(info->status, sizeof(info->status), "Found %d networks. Pick one and type its password.", wifi_count);
+    return 0;
+}
+int wifi_networks(struct flint_wifi_network *list, int max)
+{
+    for (int i = 0; i < wifi_count; i++) {
+        memset(&list[i], 0, sizeof(list[i]));
+        snprintf(list[i].ssid, sizeof(list[i].ssid), "Network %d", (i + wifi_first) % wifi_count + 1);
+        list[i].signal = (int8_t)(-40 - i);
+        list[i].secure = 1;
+    }
+    return wifi_count;
+}
+int wifi_scan(void) { return 0; }
+int wifi_start(void) { return 0; }
+int wifi_connect(const struct flint_wifi_connect *request) { joined = *request; return 0; }
+void format_ip(char *out, size_t size, uint32_t ip) { str_copy(out, "0.0.0.0", size); }
 void install_panel_draw(struct surface *s, int x, int y, int width, bool dark) {}
 bool install_panel_click(int x, int y, int width) { return false; }
 bool install_panel_key(int key) { return false; }
@@ -223,6 +246,88 @@ static void other_settings(void)
     CHECK(!strcmp(value, "wallpapers/dunes.jpg"));
 }
 
+static void network_step(int count)
+{
+    wifi_count = count;
+    now += 1000;
+    restart();
+    session_key('\n');
+    session_draw();
+}
+static void wifi_wheel(void)
+{
+    network_step(20);
+    for (int i = 0; i < 30; i++)
+        session_scroll(1);
+    session_draw();
+    /* the last row sits just above the password box, which ends above the buttons */
+    for (mouse_x = 640, mouse_y = 800; mouse_y > 0 && !network_panel_focused(); mouse_y -= 7)
+        if (mouse_y < 500)
+            session_click();
+    type("pass\n");
+    CHECK(!strcmp(joined.ssid, "Network 20") || !strcmp(joined.ssid, "Network 19"));
+    CHECK(!strcmp(joined.password, "pass"));
+    for (int i = 0; i < 30; i++)
+        session_scroll(-1);
+    session_draw();
+}
+static void wifi_keys(void)
+{
+    for (int count = 1; count <= 32; count++) {
+        network_step(count);
+        for (int i = 0; i < 40; i++) {
+            session_key(KEY_DOWN);
+            session_draw();
+        }
+        memset(&joined, 0, sizeof(joined));
+        type("abc\n");
+        char last[33];
+        snprintf(last, sizeof(last), "Network %d", count);
+        CHECK(!strcmp(joined.ssid, last) && !strcmp(joined.password, "abc"));
+        for (int i = 0; i < 40; i++)
+            session_key(KEY_UP);
+        session_key('\n');
+        CHECK(!strcmp(joined.ssid, "Network 1") && (count == 1 || !joined.password[0]));
+    }
+}
+static void wifi_reordered(void)
+{
+    network_step(20);
+    for (int i = 0; i < 12; i++)
+        session_key(KEY_DOWN);
+    wifi_first = 5;
+    now += 1000;
+    CHECK(session_tick());
+    CHECK(!session_tick());
+    now += 1000;
+    CHECK(!session_tick());
+    type("x\n");
+    CHECK(!strcmp(joined.ssid, "Network 12"));
+    wifi_count = 3;
+    wifi_first = 0;
+    now += 1000;
+    session_draw();
+    memset(&joined, 0, sizeof(joined));
+    type("x\n");
+    CHECK(!joined.ssid[0]);
+}
+static void wifi_screens(void)
+{
+    static const int sizes[][2] = { { 640, 480 }, { 800, 600 }, { 1024, 768 }, { 1280, 800 } };
+    for (int i = 0; i < 4; i++) {
+        screen.width = screen.pitch = sizes[i][0];
+        screen.height = sizes[i][1];
+        network_step(32);
+        /* every click anywhere is safe, whatever the size of the screen */
+        for (mouse_y = screen.height / 3; mouse_y < screen.height; mouse_y += 9)
+            for (mouse_x = 8; mouse_x < screen.width; mouse_x += 40) {
+                session_click();
+                session_scroll(mouse_x & 8 ? 1 : -1);
+                session_draw();
+            }
+    }
+}
+
 static int run(const char *name, void (*test)(void))
 {
     fflush(stdout);
@@ -249,5 +354,9 @@ int main(void)
     bad += run("removed and empty accounts ask", removed);
     bad += run("development builds still need staff", staff_only);
     bad += run("other settings are kept", other_settings);
+    bad += run("every wi-fi network can be reached", wifi_keys);
+    bad += run("the wi-fi list scrolls with the wheel", wifi_wheel);
+    bad += run("the picked network stays picked", wifi_reordered);
+    bad += run("wi-fi fits every screen", wifi_screens);
     return bad != 0;
 }

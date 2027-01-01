@@ -665,7 +665,7 @@ void settings_draw(int x, int y, int w, int h)
     else if (page == PAGE_GENERAL)
         draw_general(x, y, w);
     else if (page == PAGE_NETWORK)
-        network_panel_draw(&screen, x + content_x(), y + PAD, w - content_x() - PAD, false);
+        network_panel_draw(&screen, x + content_x(), y + PAD, w - content_x() - PAD, SETTINGS_HEIGHT - PAD * 2, false);
     else if (page == PAGE_STORE)
         draw_store(x, y, w);
     else if (page == PAGE_ACCOUNT)
@@ -855,7 +855,14 @@ void settings_scroll(int wheel)
         wallpaper_scroll = wallpaper_scroll < 0 ? 0 : wallpaper_scroll;
     } else if (page == PAGE_ACCOUNT && photo_paged()) {
         photo_step(wheel > 0 ? 1 : -1);
+    } else if (page == PAGE_NETWORK) {
+        network_panel_scroll(wheel > 0 ? 2 : -2);
     }
+}
+
+bool settings_tick(void)
+{
+    return page == PAGE_NETWORK && !picking && network_panel_tick();
 }
 
 bool settings_key(int key)

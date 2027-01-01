@@ -51,6 +51,8 @@ jobs:
     timeout-minutes: 20
     env:
       CC: clang
+      # The tests end apps without freeing their memory, as flint does when an app exits.
+      ASAN_OPTIONS: detect_leaks=0
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update -q && sudo apt-get install -y -q clang

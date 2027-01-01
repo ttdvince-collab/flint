@@ -1636,6 +1636,10 @@ static void handle_mouse(const struct flint_event *event)
         captured = 0;
         wobble.grabbed = false;
     }
+    if (event->wheel && !session_active()) {
+        session_scroll(event->wheel);
+        dirty = true;
+    }
     if (event->wheel && session_active()) {
         struct window *window = window_at_cursor();
         if (window && window->app)
@@ -1784,6 +1788,8 @@ static void tick(uint64_t *last_blink)
 {
     wobble_tick();
     if (dock_bouncing() || session_tick())
+        dirty = true;
+    if (session_active() && windows[WINDOW_SETTINGS].visible && settings_tick())
         dirty = true;
     uint64_t blink = uptime_ms() / 500;
     int minute = (int)(local_time() / 60 % 1440);

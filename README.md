@@ -41,6 +41,8 @@ New in 1.0 Dev 3:
 - **App Maker**, an app for making apps inside flint, in JavaScript.
 - **.fli apps**: one file that installs an app, like an `.ipa` or `.apk`.
 - **Stay logged in** with a vinbid account after a restart, until you lock the screen or log out.
+- **Scrolling Wi-Fi list** in setup and Settings, so every network can be picked, with the wheel, the
+  scroll bar or the arrow keys. In setup it no longer covers the buttons.
 - **TLS 1.3** in the browser, with X25519 and P-256, ChaCha20-Poly1305 and AES-GCM. Sites that only
   have TLS 1.2 still work, and flint refuses a connection that something on the way tried to weaken.
 - **Lost files fixed.** Once a FLINT disk held more than about 42 files with long names, newer ones

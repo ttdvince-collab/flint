@@ -123,6 +123,7 @@ def power_item(index):
 
 
 failures = []
+ask("qmp_capabilities")
 try:
     check(wait_boot(1), "flint starts")
     W, H = shot("01-signed-in")
