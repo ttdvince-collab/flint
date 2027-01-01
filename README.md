@@ -40,6 +40,7 @@ New in 1.0 Dev 3:
 
 - **App Maker**, an app for making apps inside flint, in JavaScript.
 - **.fli apps**: one file that installs an app, like an `.ipa` or `.apk`.
+- **Stay logged in** with a vinbid account after a restart, until you lock the screen or log out.
 - **TLS 1.3** in the browser, with X25519 and P-256, ChaCha20-Poly1305 and AES-GCM. Sites that only
   have TLS 1.2 still work, and flint refuses a connection that something on the way tried to weaken.
 - **Lost files fixed.** Once a FLINT disk held more than about 42 files with long names, newer ones
@@ -144,6 +145,12 @@ panic                stop the kernel on purpose and show the panic screen
 On first boot flint asks you to create an account. With a FLINT disk the account is saved and
 flint shows a login screen on the next boot. Click your name in the menu bar for Settings, Lock
 Screen, Log Out, Restart and Shut Down.
+
+If you log in with a vinbid account, flint stays logged in: after a restart or shutdown it opens
+your desktop without asking for the password. This needs a FLINT disk. flint remembers which account
+to open, never the password. Anyone who can turn on the computer gets into your account, so use Lock
+Screen or Log Out before you leave it. After either one, flint asks for the password again, even if
+it is restarted. Accounts made only on flint always ask.
 
 Setup also picks your time zone. Once the network is up flint asks ip-api.com which time zone
 your connection is in (this sends your IP address to that service); you can also pick one with the
@@ -279,8 +286,9 @@ assets/    the flint logo
 
 1.0 Dev 3: `make test` runs the disk, memory, permission, window and network code on the build
 computer, and `make test-tls` loads real websites through the TLS 1.3 code.
-`make test` also installs good, damaged and oversized `.fli` files, and uses App Maker and the apps it
-makes with scripted clicks and keys. App Maker and `.fli` have not been tried in a booted flint yet.
+`make test` also checks logging in and staying logged in over acted-out restarts. It installs good,
+damaged and oversized `.fli` files, and uses App Maker and the apps it makes with scripted clicks and
+keys. App Maker, `.fli` and staying logged in have not been tried in a booted flint yet.
 
 Everything below was run in QEMU 11.1 (`-M q35 -m 512M`):
 

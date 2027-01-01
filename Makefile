@@ -66,7 +66,7 @@ VERSION := $(shell sed -n 's/.*FLINT_VERSION "\(.*\)".*/\1/p' include/flint/abi.
 UPDATE := flint-update.tar
 LAPTOP := flint-laptop.zip
 
-.PHONY: all run run-uefi clean distclean update laptop fli test test-tls test-fli
+.PHONY: all run run-uefi clean distclean update laptop fli test test-tls test-fli test-session
 
 all: $(ISO) $(STORE_BINARIES)
 
@@ -76,11 +76,14 @@ laptop: $(LAPTOP)
 
 fli: $(FLI_APPS)
 
-test: test-fli
+test: test-fli test-session
 	./tests/run.sh
 
 test-fli:
 	./tests/fli.sh
+
+test-session:
+	./tests/session.sh
 
 test-tls:
 	./tests/tls.sh

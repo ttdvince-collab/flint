@@ -11,6 +11,7 @@
 #define CARD_PAD 60
 #define STEP_BUTTON 140
 #define GREETING_MS 2200
+#define REMEMBER_KEY "signed_in"
 
 enum session_state { SESSION_SETUP, SESSION_LOGIN, SESSION_ACTIVE };
 enum setup_field { SETUP_NAME, SETUP_PASSWORD, SETUP_CONFIRM, SETUP_FIELDS };
@@ -63,6 +64,16 @@ void session_init(void)
     reset_fields();
 }
 
+/* The vinbid account to open at the next start. Locking and logging out forget it, so restarting a
+   locked computer still asks for the password. */
+static void remember(const char *email)
+{
+    char saved[ACCOUNT_EMAIL_MAX];
+    setting_load(REMEMBER_KEY, saved, sizeof(saved));
+    if (strcmp(saved, email))
+        setting_save(REMEMBER_KEY, email);
+}
+
 bool session_active(void)
 {
     return state == SESSION_ACTIVE;
@@ -97,6 +108,7 @@ const char *session_user_name(uint32_t uid)
 void session_lock(void)
 {
     seteuid(FLINT_ROOT);
+    remember("");
     state = SESSION_LOGIN;
     message[0] = 0;
     reset_fields();
@@ -505,6 +517,32 @@ void session_draw(void)
     draw_footer();
 }
 
+static void open_session(void)
+{
+    seteuid(accounts[current].uid);
+    state = SESSION_ACTIVE;
+    message[0] = 0;
+    reset_fields();
+    desktop_after_login();
+}
+
+void session_resume(void)
+{
+    char email[ACCOUNT_EMAIL_MAX];
+    setting_load(REMEMBER_KEY, email, sizeof(email));
+    if (state != SESSION_LOGIN || !email[0])
+        return;
+    for (int i = 0; i < account_count; i++) {
+        if (strcmp(accounts[i].email, email))
+            continue;
+        if (development_build() && !account_admin(&accounts[i]))
+            return;
+        current = i;
+        open_session();
+        return;
+    }
+}
+
 static void finish_login(void)
 {
     if (development_build() && !account_admin(&accounts[current])) {
@@ -513,11 +551,8 @@ static void finish_login(void)
         reset_fields();
         return;
     }
-    seteuid(accounts[current].uid);
-    state = SESSION_ACTIVE;
-    message[0] = 0;
-    reset_fields();
-    desktop_after_login();
+    remember(accounts[current].email);
+    open_session();
 }
 
 static void create_account(void)

@@ -36,6 +36,7 @@ void picture_list_add(const char *key, const char *path);
 bool wallpaper_thumbnail(const char *path, uint32_t *out, int width, int height);
 
 void session_init(void);
+void session_resume(void);
 bool session_active(void);
 void session_draw(void);
 enum vinbid_result { VINBID_OK, VINBID_NEED_CODE, VINBID_FAILED };

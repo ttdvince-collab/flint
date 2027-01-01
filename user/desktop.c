@@ -1820,6 +1820,7 @@ int main(void)
     uint64_t last_blink = 0;
     fade_pixels = malloc((size_t)screen.width * screen.height * 4);
     last_input = uptime_ms();
+    session_resume();
     for (;;) {
         pump_events();
         pump_console(&console_position);
