@@ -40,7 +40,7 @@ static void mouse(int x, int y, int buttons)
 }
 static void tap(int x, int y)
 {
-    mouse(x, y, 0);
+    /* like the desktop, which only tells an app about the mouse once it is pressed */
     mouse(x, y, MOUSE_LEFT);
     mouse(x, y, 0);
     wait_ticks(1);
@@ -111,6 +111,7 @@ static void whole_trip(void)
     CHECK(parse("disk/counter.fli", &package) && package.script && !strcmp(package.info.author, "me"));
     CHECK(!strcmp(spawned, "bin/appinstall"));
     CHECK(!find("disk/unsaved-app-1000.fli"));
+    wait_ticks(40);
     tap(350, 290);
     start(flint_main, "disk/counter.fli");
     CHECK(find("disk/counter.app"));

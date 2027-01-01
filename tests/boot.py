@@ -113,12 +113,13 @@ def wait_boot(count):
     return False
 
 
-def start_menu():
-    click((W - 7 * 46) // 2 + 23, H - 24)
+def start_menu(apps=0):
+    """Opens the start menu. Every open app makes the taskbar wider."""
+    click((W - (7 + apps) * 46) // 2 + 23, H - 24)
 
 
-def power_item(index):
-    start_menu()
+def power_item(index, apps=0):
+    start_menu(apps)
     click((W - 372) // 2 + 18 + index * 68 + 32, H - 48 - 10 - 44 + 14)
 
 
@@ -153,7 +154,7 @@ try:
     time.sleep(3)
     shot("07-made-app")
 
-    start_menu()
+    start_menu(2)
     click((W - 372) // 2 + 18 + 112 + 56, top + 46 + 30)
     time.sleep(2)
     type_text("web -r example.com\n")
@@ -165,7 +166,7 @@ try:
     time.sleep(20)
     shot("09-browser")
 
-    power_item(3)
+    power_item(3, 3)
     check(wait_boot(2), "restarts from the menu")
     shot("10-still-signed-in")
     power_item(0)

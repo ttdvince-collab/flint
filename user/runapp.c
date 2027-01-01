@@ -476,7 +476,7 @@ int main(int argc, char **argv)
         return 1;
     }
     redraw();
-    int buttons = MOUSE_LEFT;
+    int buttons = 0;
     uint64_t last_tick = uptime_ms();
     for (;;) {
         struct flint_event event;

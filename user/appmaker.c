@@ -151,7 +151,7 @@ static size_t icon_size;
 static char projects[PROJECTS_MAX][FLINT_NAME_MAX];
 static int project_count;
 static int list_scroll;
-static int buttons_down = MOUSE_LEFT;
+static int buttons_down;
 
 static const char *const tool_labels[] = { "Run", "Save", "Install", "Open", "Help" };
 static const int field_limits[] = { 31, 31, 15, 79 };

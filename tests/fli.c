@@ -44,8 +44,9 @@ int flint_main(int argc, char **argv);
 
 static void click_at(int x)
 {
-    events[event_count++] = (struct flint_event){ .type = EVENT_MOUSE, .x = x, .y = 290 };
+    /* like the desktop, which only tells an app about the mouse once it is pressed */
     events[event_count++] = (struct flint_event){ .type = EVENT_MOUSE, .x = x, .y = 290, .buttons = MOUSE_LEFT };
+    events[event_count++] = (struct flint_event){ .type = EVENT_MOUSE, .x = x, .y = 290 };
     events[event_count++] = (struct flint_event){ .type = EVENT_NONE };
 }
 #define ACCEPT 350
@@ -57,6 +58,10 @@ static void run(const char *path, int first, int second)
     char *argv[] = { "appinstall", (char *)path, 0 };
     event_count = event_next = 0;
     spawned[0] = 0;
+    /* a double click on the file reaches the new window, and must not install anything */
+    click_at(ACCEPT);
+    for (int i = 0; i < 40; i++)
+        events[event_count++] = (struct flint_event){ .type = EVENT_NONE };
     if (first)
         click_at(first);
     if (second)

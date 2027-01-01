@@ -3,6 +3,7 @@
 #include "ui.h"
 
 #define WIDTH 440
+#define DOUBLE_CLICK_MS 500
 #define HEIGHT 330
 #define PAD 24
 #define ICON 72
@@ -233,7 +234,8 @@ int main(int argc, char **argv)
         return 1;
     }
     draw();
-    int buttons = MOUSE_LEFT;
+    int buttons = 0;
+    uint64_t opened = uptime_ms();
     for (;;) {
         struct flint_event event;
         bool changed = false;
@@ -244,6 +246,9 @@ int main(int argc, char **argv)
                 continue;
             bool pressed = (event.buttons & MOUSE_LEFT) && !(buttons & MOUSE_LEFT);
             buttons = event.buttons;
+            /* the second half of a double click on the file must not press Install */
+            if (uptime_ms() - opened < DOUBLE_CLICK_MS)
+                continue;
             if (pressed && hit(event.x, event.y, ACCEPT_X))
                 accept();
             else if (pressed && state != FAILED && hit(event.x, event.y, CANCEL_X))
