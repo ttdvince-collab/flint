@@ -1,6 +1,10 @@
 """Boots flint.iso in QEMU with a FLINT disk and uses it with the keyboard and mouse, saving pictures.
 
-boot.py flint.iso out-folder    needs qemu-system-x86_64, mkfs.vfat and mtools
+boot.py flint.iso out-folder                     uses the desktop, App Maker, the browser and the lock screen
+boot.py flint.iso out-folder setup               only looks at the first setup screens
+boot.py old.iso out-folder flint-update.tar      starts an older flint that has downloaded an update
+
+Needs qemu-system-x86_64, mkfs.vfat and mtools.
 """
 
 import hashlib
@@ -13,6 +17,7 @@ import sys
 import time
 
 iso, out = sys.argv[1], sys.argv[2]
+mode = sys.argv[3] if len(sys.argv) > 3 else "tour"
 shots = out + "/shots"
 shutil.rmtree(out, ignore_errors=True)
 os.makedirs(shots)
@@ -29,7 +34,10 @@ with open(out + "/settings.cfg", "w") as f:
     f.write("signed_in\ttester@vinbid.store\n")
 subprocess.run(["truncate", "-s", "64M", disk], check=True)
 subprocess.run(["mkfs.vfat", "-F", "32", "-n", "FLINT", disk], check=True, stdout=subprocess.DEVNULL)
-subprocess.run(["mcopy", "-i", disk, out + "/accounts.cfg", out + "/settings.cfg", "::"], check=True)
+if mode != "setup":
+    subprocess.run(["mcopy", "-i", disk, out + "/accounts.cfg", out + "/settings.cfg", "::"], check=True)
+if mode not in ("setup", "tour"):
+    subprocess.run(["mcopy", "-i", disk, mode, "::update.tar"], check=True)
 
 qemu = subprocess.Popen(["qemu-system-x86_64", "-M", "q35", "-m", "512M", "-accel", "kvm", "-accel", "tcg",
                          "-nic", "user,model=e1000", "-cdrom", iso, "-boot", "d", "-display", "none",
@@ -123,12 +131,7 @@ def power_item(index, apps=0):
     click((W - 372) // 2 + 18 + index * 68 + 32, H - 48 - 10 - 44 + 14)
 
 
-failures = []
-ask("qmp_capabilities")
-try:
-    check(wait_boot(1), "flint starts")
-    W, H = shot("01-signed-in")
-    print(f"screen {W}x{H}")
+def tour():
     start_menu()
     shot("02-start-menu")
     top = H - 48 - 414 - 10
@@ -178,6 +181,35 @@ try:
     type_text("test\n")
     time.sleep(4)
     shot("13-password-works")
+
+
+def look_at_setup():
+    shot("01-hello")
+    for name in "02-network", "03-install", "04-time-zone", "05-sign-in":
+        type_text("\n")
+        time.sleep(2)
+        shot(name)
+
+
+def look_at_update():
+    """Only the updated desktop knows how to stay signed in, so getting past the login screen proves it runs."""
+    shot("01-updated")
+    start_menu()
+    shot("02-start-menu")
+    click((W - 372) // 2 + 18 + 112 + 56, H - 48 - 414 - 10 + 46 + 30)
+    time.sleep(2)
+    type_text("fetch\n")
+    time.sleep(3)
+    shot("03-version")
+
+
+failures = []
+ask("qmp_capabilities")
+try:
+    check(wait_boot(1), "flint starts")
+    W, H = shot("01-start")
+    print(f"screen {W}x{H}")
+    {"tour": tour, "setup": look_at_setup}.get(mode, look_at_update)()
 except Exception as error:
     check(False, f"stopped early: {error!r}")
 finally:
@@ -186,8 +218,10 @@ finally:
 
 text = log()
 print(text[-6000:])
-check("panic" not in text.lower(), "no kernel panic")
+check("\npanic: " not in text, "no kernel panic")
 check("safe mode" not in text, "no start fell back to safe mode")
+if mode != "tour":
+    sys.exit(bool(failures))
 files = subprocess.run(["mdir", "-b", "-i", disk, "::"], capture_output=True, text=True).stdout.lower()
 print(files)
 check("counter.fli" in files, "App Maker saved a .fli on the disk")

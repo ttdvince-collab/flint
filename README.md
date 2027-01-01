@@ -290,7 +290,9 @@ assets/    the flint logo
 computer, and `make test-tls` loads real websites through the TLS 1.3 code.
 `make test` also checks logging in and staying logged in over acted-out restarts. It installs good,
 damaged and oversized `.fli` files, and uses App Maker and the apps it makes with scripted clicks and
-keys. App Maker, `.fli` and staying logged in have not been tried in a booted flint yet.
+keys. `tests/boot.py` starts the real ISO in QEMU and makes, installs and opens an app, loads a website,
+restarts, locks the screen, walks through setup and updates from 1.0 Dev 2. GitHub runs all of this for
+every push to a `dev/` branch. The Wi-Fi list was only tried with made-up networks.
 
 Everything below was run in QEMU 11.1 (`-M q35 -m 512M`):
 

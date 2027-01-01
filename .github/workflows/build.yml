@@ -39,12 +39,18 @@ jobs:
       - name: Boot it and use it
         run: |
           sudo chmod 666 /dev/kvm || true
-          python3 tests/boot.py flint.iso build/boot
+          curl -fsSL -o old.iso https://github.com/ttdvince-collab/flint/releases/download/v1.0-dev2/flint.iso
+          python3 tests/boot.py flint.iso build/boot/tour > tour.txt 2>&1 & tour=$!
+          python3 tests/boot.py flint.iso build/boot/setup setup > setup.txt 2>&1 & setup=$!
+          python3 tests/boot.py old.iso build/boot/update flint-update.tar > update.txt 2>&1 & update=$!
+          bad=0
+          for name in tour setup update; do wait ${!name} || bad=1; echo "== $name"; cat $name.txt; done
+          exit $bad
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: boot
-          path: build/boot/shots
+          path: build/boot/*/shots
 
   test:
     runs-on: ubuntu-24.04
