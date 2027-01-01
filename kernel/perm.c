@@ -2,11 +2,12 @@
 
 #define TABLE_NAME "disk/permissions.cfg"
 #define TABLE_FILE "permissions.cfg"
-#define TABLE_MAX 32768
+#define LINE_MAX (FLINT_NAME_MAX + 32)
 
 static const char *const protected_prefixes[] = { "bin/", "system/", "wallpapers/", 0 };
 static const char *const root_files[] = { "disk/accounts.cfg", "disk/settings.cfg", "disk/permissions.cfg",
-                                          "disk/wifi-networks.cfg", "accounts.cfg", "settings.cfg",
+                                          "disk/wifi-networks.cfg", "disk/update.tar", SAFE_MODE_NODE,
+                                          BOOT_MARK_NODE, "accounts.cfg", "settings.cfg",
                                           "wifi-networks.cfg", 0 };
 
 static bool root_file(const char *name)
@@ -105,18 +106,19 @@ void perm_save(void)
         return;
     table->owner = FLINT_ROOT;
     table->mode = FLINT_MODE_PRIVATE;
-    char *text = kmalloc(TABLE_MAX);
-    if (!text)
-        return;
-    size_t used = 0;
     int count = fs_count();
+    size_t size = (size_t)count * LINE_MAX;
+    char *text = kmalloc(size);
+    if (!text) {
+        kprintf("perm: no memory for the owner table\n");
+        return;
+    }
+    size_t used = 0;
     for (int i = 0; i < count; i++) {
         struct file_node *node = fs_entry(i);
         if (!node || !fat_owns(node->name) || root_file(node->name))
             continue;
-        if (used + FLINT_NAME_MAX + 32 > TABLE_MAX)
-            break;
-        used += (size_t)format(text + used, TABLE_MAX - used, "%u %u %s\n", node->mode, node->owner, node->name);
+        used += (size_t)format(text + used, size - used, "%u %u %s\n", node->mode, node->owner, node->name);
     }
     fs_truncate(table);
     fs_write(table, 0, text, used);

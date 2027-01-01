@@ -4,6 +4,8 @@
 #define RX_SIZE 65536
 #define TX_SIZE 16384
 #define MSS 1460
+#define DEFAULT_MSS 536
+#define MIN_MSS 64
 #define TCP_HEADER 20
 #define FLAG_FIN 0x01
 #define FLAG_SYN 0x02
@@ -24,6 +26,7 @@ struct tcp_socket {
     uint32_t send_next;
     uint32_t receive_next;
     uint16_t peer_window;
+    uint16_t mss;
     uint8_t *rx;
     size_t rx_start;
     size_t rx_count;
@@ -103,7 +106,7 @@ static void transmit(struct tcp_socket *s)
             break;
         size_t unsent = s->tx_count - in_flight;
         size_t window = s->peer_window > in_flight ? s->peer_window - in_flight : 0;
-        size_t length = unsent < MSS ? unsent : MSS;
+        size_t length = unsent < s->mss ? unsent : s->mss;
         if (length > window)
             length = window;
         if (!length)
@@ -141,7 +144,8 @@ int tcp_connect(uint32_t ip, uint16_t port, int owner)
         s->local_port = next_port++;
         if (next_port < 49500)
             next_port = 49500;
-        s->send_unacked = (uint32_t)(timer_ticks() * 2654435761u);
+        s->mss = DEFAULT_MSS;
+        random_fill((uint8_t *)&s->send_unacked, sizeof(s->send_unacked));
         s->send_next = s->send_unacked + 1;
         send_syn(s);
         return i;
@@ -230,8 +234,14 @@ void tcp_release_owner(int owner)
 
 static void accept_data(struct tcp_socket *s, uint32_t sequence, const uint8_t *data, size_t length, bool fin)
 {
+    uint32_t behind = s->receive_next - sequence;
+    if (behind && behind <= length) {
+        data += behind;
+        length -= behind;
+        sequence = s->receive_next;
+    }
     if (sequence != s->receive_next) {
-        if (length || fin)
+        if (length || fin || behind == 1)
             send_ack(s);
         return;
     }
@@ -254,6 +264,8 @@ static void accept_data(struct tcp_socket *s, uint32_t sequence, const uint8_t *
 static void accept_ack(struct tcp_socket *s, uint32_t ack, uint16_t window)
 {
     s->peer_window = window;
+    if (!window)
+        s->retries = 0;
     uint32_t acked = ack - s->send_unacked;
     if (!acked || acked > s->send_next - s->send_unacked)
         return;
@@ -275,6 +287,32 @@ static struct tcp_socket *find_socket(uint32_t source, uint16_t remote_port, uin
     return 0;
 }
 
+static uint16_t peer_mss(const uint8_t *segment, size_t header)
+{
+    for (size_t at = TCP_HEADER; at < header && segment[at];) {
+        if (segment[at] == 1) {
+            at++;
+            continue;
+        }
+        if (at + 1 >= header || segment[at + 1] < 2 || at + segment[at + 1] > header)
+            break;
+        if (segment[at] == 2 && segment[at + 1] == 4) {
+            uint16_t mss = get16(segment + at + 2);
+            return mss < MIN_MSS ? MIN_MSS : mss > MSS ? MSS : mss;
+        }
+        at += segment[at + 1];
+    }
+    return DEFAULT_MSS;
+}
+
+static bool valid_reset(struct tcp_socket *s, uint32_t sequence, uint32_t ack, uint8_t flags)
+{
+    if (s->state == TCP_SYN_SENT)
+        return (flags & FLAG_ACK) && ack == s->send_next;
+    uint32_t window = receive_window(s);
+    return sequence - s->receive_next < (window ? window : 1);
+}
+
 void tcp_receive(uint32_t source, const uint8_t *segment, size_t length)
 {
     if (length < TCP_HEADER)
@@ -290,7 +328,8 @@ void tcp_receive(uint32_t source, const uint8_t *segment, size_t length)
     uint8_t flags = segment[13];
     uint16_t window = get16(segment + 14);
     if (flags & FLAG_RST) {
-        s->state = TCP_RESET;
+        if (valid_reset(s, sequence, ack, flags))
+            s->state = TCP_RESET;
         return;
     }
     if (s->state == TCP_SYN_SENT) {
@@ -299,6 +338,8 @@ void tcp_receive(uint32_t source, const uint8_t *segment, size_t length)
         s->send_unacked = ack;
         s->receive_next = sequence + 1;
         s->peer_window = window;
+        s->mss = peer_mss(segment, header);
+        s->retries = 0;
         s->state = TCP_ESTABLISHED;
         send_ack(s);
         transmit(s);
@@ -308,6 +349,16 @@ void tcp_receive(uint32_t source, const uint8_t *segment, size_t length)
         accept_ack(s, ack, window);
     accept_data(s, sequence, segment + header, length - header, flags & FLAG_FIN);
     transmit(s);
+}
+
+static void probe_window(struct tcp_socket *s)
+{
+    if (s->peer_window || !s->tx_count || s->send_next != s->send_unacked || s->state == TCP_SYN_SENT ||
+        s->state == TCP_RESET)
+        return;
+    send_segment(s, FLAG_ACK | FLAG_PSH, s->send_next, s->tx, 1);
+    s->send_next++;
+    s->last_send = timer_ticks();
 }
 
 static void retransmit(struct tcp_socket *s)
@@ -324,6 +375,7 @@ static void retransmit(struct tcp_socket *s)
     s->fin_sent = false;
     s->last_send = timer_ticks();
     transmit(s);
+    probe_window(s);
 }
 
 void tcp_timer(void)
@@ -337,6 +389,8 @@ void tcp_timer(void)
         if (waiting && now - s->last_send > RETRANSMIT_TICKS << (s->retries < 4 ? s->retries : 4))
             retransmit(s);
         transmit(s);
+        if (now - s->last_send > RETRANSMIT_TICKS)
+            probe_window(s);
         bool finished = s->fin_sent && s->send_next == s->send_unacked && s->peer_closed;
         if (s->closing && (finished || s->state == TCP_RESET || now - s->closed_at > LINGER_TICKS))
             free_socket(s);

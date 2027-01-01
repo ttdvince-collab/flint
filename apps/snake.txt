@@ -1,0 +1,5 @@
+name = snake
+title = Snake
+version = 1.0
+author = vinbid
+about = Steer with the arrow keys, eat apples and grow longer.

@@ -133,7 +133,7 @@ int ui_text_n(struct surface *s, int x, int top, const char *text, size_t length
               uint32_t color)
 {
     const char *end = text + length;
-    int pen = x << 6;
+    int pen = x * 64;
     int baseline = top + face->ascent;
     while (text < end && *text) {
         const struct glyph *glyph = ui_glyph(face, ui_decode(&text));

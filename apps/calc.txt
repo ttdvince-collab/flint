@@ -1,0 +1,5 @@
+name = calc
+title = Calculator
+version = 1.0
+author = vinbid
+about = Add, subtract, multiply and divide, with the keyboard too.

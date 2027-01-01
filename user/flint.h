@@ -63,6 +63,8 @@ long audio_pending(void);
 void audio_stop(void);
 void cpu_name(char *name, size_t size);
 bool image_file(const char *name);
+bool app_file(const char *name);
+bool package_file(const char *name);
 int open_file(const char *path);
 
 void net_info(struct flint_net_info *info);

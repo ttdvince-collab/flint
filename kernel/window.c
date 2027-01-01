@@ -144,14 +144,14 @@ static int blit_locked(int id, uint32_t *dest, int dest_width, int dest_height, 
     struct window *window = find(id);
     if (!window)
         return -1;
-    int left = x < 0 ? -x : 0;
-    int top = y < 0 ? -y : 0;
-    int right = x + window->width > dest_width ? dest_width - x : window->width;
-    int bottom = y + window->height > dest_height ? dest_height - y : window->height;
-    for (int row = top; row < bottom; row++) {
-        if (right <= left)
-            break;
-        memcpy(dest + (size_t)(y + row) * dest_width + x + left, window->pixels + (size_t)row * window->width + left,
+    int64_t left = x < 0 ? -(int64_t)x : 0;
+    int64_t top = y < 0 ? -(int64_t)y : 0;
+    int64_t right = (int64_t)x + window->width > dest_width ? (int64_t)dest_width - x : window->width;
+    int64_t bottom = (int64_t)y + window->height > dest_height ? (int64_t)dest_height - y : window->height;
+    if (right <= left)
+        return 0;
+    for (int64_t row = top; row < bottom; row++) {
+        memcpy(dest + (size_t)(y + row) * dest_width + (size_t)(x + left), window->pixels + (size_t)row * window->width + left,
                (size_t)(right - left) * 4);
     }
     return 0;

@@ -12,6 +12,7 @@ static int next_pid = 1;
 static struct spinlock sched_lock;
 static bool switch_pending[MAX_CPUS];
 
+#define MAX_SLEEP_MS (365ULL * 24 * 3600 * 1000)
 #define PROC_CLAIMED ((enum flint_proc_state)100)
 
 #define current (running[cpu_index()])
@@ -202,7 +203,7 @@ void proc_sleep(uint64_t ms)
 {
     struct process *self = current;
     spin_lock(&sched_lock);
-    self->wake_tick = timer_ticks() + ms * TIMER_HZ / 1000;
+    self->wake_tick = timer_ticks() + (ms < MAX_SLEEP_MS ? ms : MAX_SLEEP_MS) * TIMER_HZ / 1000;
     self->state = PROC_SLEEPING;
     spin_unlock(&sched_lock);
 }

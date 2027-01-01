@@ -108,15 +108,49 @@ bool clock_has_rdrand(void)
     return has_rdrand;
 }
 
+#define QUARTER(a, b, c, d)          \
+    a += b, d ^= a, d = d << 16 | d >> 16, \
+    c += d, b ^= c, b = b << 12 | b >> 20, \
+    a += b, d ^= a, d = d << 8 | d >> 24,  \
+    c += d, b ^= c, b = b << 7 | b >> 25
+
+void chacha20_block(const uint32_t input[16], uint32_t output[16])
+{
+    uint32_t x[16];
+    memcpy(x, input, sizeof(x));
+    for (int round = 0; round < 10; round++) {
+        QUARTER(x[0], x[4], x[8], x[12]);
+        QUARTER(x[1], x[5], x[9], x[13]);
+        QUARTER(x[2], x[6], x[10], x[14]);
+        QUARTER(x[3], x[7], x[11], x[15]);
+        QUARTER(x[0], x[5], x[10], x[15]);
+        QUARTER(x[1], x[6], x[11], x[12]);
+        QUARTER(x[2], x[7], x[8], x[13]);
+        QUARTER(x[3], x[4], x[9], x[14]);
+    }
+    for (int i = 0; i < 16; i++)
+        output[i] = x[i] + input[i];
+}
+
 void random_fill(uint8_t *buffer, size_t length)
 {
-    for (size_t i = 0; i < length; i += 8) {
+    for (int i = 0; i < 4; i++) {
         uint64_t hardware = 0;
         if (has_rdrand)
             rdrand(&hardware);
         entropy_add(hardware);
-        uint64_t value = mix64(pool[0] ^ pool[1] ^ pool[2] ^ pool[3] ^ hardware ^ read_tsc());
-        for (size_t j = 0; j < 8 && i + j < length; j++)
-            buffer[i + j] = (uint8_t)(value >> (j * 8));
+    }
+    uint32_t state[16] = { 0x61707865, 0x3320646e, 0x79622d32, 0x6b206574 };
+    uint32_t block[16];
+    memcpy(state + 4, pool, sizeof(pool));
+    chacha20_block(state, block);
+    memcpy(pool, block, sizeof(pool));
+    while (length) {
+        state[12]++;
+        chacha20_block(state, block);
+        size_t count = length < sizeof(block) ? length : sizeof(block);
+        memcpy(buffer, block, count);
+        buffer += count;
+        length -= count;
     }
 }

@@ -10,7 +10,7 @@
 #define TASK_SLOT 46
 #define TASK_ICON 30
 #define START_W 372
-#define START_H 330
+#define START_H 414
 #define START_CELL_W 112
 #define START_CELL_H 84
 #define POWER_W 64
@@ -27,7 +27,8 @@
 #define TERMINAL_ROWS 26
 
 enum builtin_id { WINDOW_TERMINAL, WINDOW_FILES, WINDOW_ABOUT, WINDOW_SETTINGS };
-enum dock_item { DOCK_FILES, DOCK_TERMINAL, DOCK_BROWSER, DOCK_NOTES, DOCK_SETTINGS, DOCK_ABOUT, DOCK_COUNT };
+enum dock_item { DOCK_FILES, DOCK_TERMINAL, DOCK_BROWSER, DOCK_NOTES, DOCK_SETTINGS, DOCK_ABOUT, DOCK_PINNED,
+                 DOCK_MAKER = DOCK_PINNED, DOCK_COUNT };
 enum menu_item { MENU_SETTINGS, MENU_LOCK, MENU_LOG_OUT, MENU_SLEEP, MENU_RESTART, MENU_SHUT_DOWN, MENU_COUNT };
 
 struct window {
@@ -129,7 +130,8 @@ static size_t offscreen_size;
 static const char *const month_names[] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun",
                                            "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
 static const char *const day_names[] = { "Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed" };
-static const char *const dock_labels[] = { "Files", "Terminal", "Browser", "Notes", "Settings", "About flint" };
+static const char *const dock_labels[] = { "Files", "Terminal", "Browser", "Notes", "Settings", "About flint",
+                                          "App Maker" };
 
 static void draw_terminal(int x, int y, int w, int h)
 {
@@ -149,12 +151,6 @@ static bool disk_present(void)
     struct flint_sysinfo info;
     sysinfo(&info);
     return info.disk_mounted;
-}
-
-static bool app_file(const char *name)
-{
-    size_t length = strlen(name);
-    return length > 4 && !strcmp(name + length - 4, ".app");
 }
 
 static bool in_place(const char *name, int place)
@@ -195,7 +191,7 @@ static void draw_file_row(int x, int row_y, int w, int index, const char *name, 
 {
     if (index % 2)
         gfx_fill(&screen, x, row_y, w, FILE_ROW, 0xf4f4f6);
-    bool program = !strncmp(name, "bin/", 4) || app_file(name);
+    bool program = !strncmp(name, "bin/", 4) || app_file(name) || package_file(name);
     const struct icon *icon = program ? &icon_program : image_file(name) ? &icon_image : &icon_file;
     ui_icon(&screen, x + 14, row_y + 4, icon, 0);
     struct surface clip = ui_clip(&screen, x + 44, row_y, w - 140, FILE_ROW);
@@ -296,7 +292,7 @@ static void draw_file_drag(void)
     int y = mouse_y + 10;
     ui_shadow(&screen, x, y, w, 30, 8, 12, 80, 3);
     ui_round_tint(&screen, x, y, w, 30, 8, 0xffffff, 235);
-    bool program = !strncmp(pressed_file, "bin/", 4) || app_file(pressed_file);
+    bool program = !strncmp(pressed_file, "bin/", 4) || app_file(pressed_file) || package_file(pressed_file);
     ui_icon(&screen, x + 8, y + 5, program ? &icon_program : image_file(pressed_file) ? &icon_image : &icon_file, 0);
     ui_text(&screen, x + 36, y + 7, name, &face_ui, 0x1d1d1f);
 }
@@ -809,7 +805,7 @@ static int task_slots(struct task_slot slots[], int *left)
 {
     int count = 0;
     slots[count++] = (struct task_slot){ TASK_START, 0, 0 };
-    for (int i = 0; i < DOCK_COUNT; i++)
+    for (int i = 0; i < DOCK_PINNED; i++)
         slots[count++] = (struct task_slot){ TASK_PINNED, i, 0 };
     for (int i = BUILTIN_COUNT; i < MAX_WINDOWS; i++)
         if (windows[i].used && !pinned_window(&windows[i]))
@@ -899,6 +895,13 @@ static void draw_letter_tile(int x, int y, int size, const char *title)
     char letter[2] = { title[0] ? title[0] : '?', 0 };
     ui_text_center(&screen, x, y + (size - face_ui_bold.ascent - face_ui_bold.descent) / 2, size, letter,
                    &face_ui_bold, 0xffffff);
+}
+
+static void draw_maker_tile(int x, int y, int size)
+{
+    ui_round_rect(&screen, x, y, size, size, 10, 0x2f7cf6);
+    ui_text_center(&screen, x, y + (size - face_ui_bold.ascent - face_ui_bold.descent) / 2, size, "{ }", &face_ui_bold,
+                   0xffffff);
 }
 
 static void draw_tray(void)
@@ -1028,7 +1031,10 @@ static void draw_menu(void)
         start_cell(i, &x, &y);
         if (inside(x, y, START_CELL_W, START_CELL_H))
             ui_round_tint(&screen, x + 2, y, START_CELL_W - 4, START_CELL_H - 4, 8, 0xffffff, 30);
-        ui_icon_scaled(&screen, x + (START_CELL_W - 40) / 2, y + 10, 40, dock_icon(i));
+        if (i == DOCK_MAKER)
+            draw_maker_tile(x + (START_CELL_W - 40) / 2, y + 10, 40);
+        else
+            ui_icon_scaled(&screen, x + (START_CELL_W - 40) / 2, y + 10, 40, dock_icon(i));
         ui_text_center(&screen, x, y + 56, START_CELL_W, dock_labels[i], &face_small, 0xe8e8ee);
     }
     int line_y = y0 + START_H - 92;
@@ -1411,6 +1417,10 @@ static void click_dock(int index)
     bounce_start[index] = uptime_ms();
     if (index == DOCK_NOTES) {
         spawn("bin/edit", "edit");
+        return;
+    }
+    if (index == DOCK_MAKER) {
+        spawn("bin/appmaker", "appmaker");
         return;
     }
     if (index == DOCK_FILES)

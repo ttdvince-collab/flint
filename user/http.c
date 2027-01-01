@@ -2,11 +2,13 @@
 #include "stb.h"
 
 #include "http.h"
+#include "tls13.h"
 
 #define RESPONSE_LIMIT (40 * 1024 * 1024)
 #define IO_TIMEOUT_MS 20000
 #define MAX_REDIRECTS 6
 #define UNIX_EPOCH_DAYS 719528
+#define OLD_HOSTS 8
 
 extern const br_x509_trust_anchor *const flint_trust_anchors;
 extern const size_t flint_trust_anchor_count;
@@ -14,8 +16,10 @@ extern const size_t flint_trust_anchor_count;
 struct connection {
     int socket;
     bool tls;
+    bool modern;
     char host[128];
     uint16_t port;
+    struct tls13 tls13;
     br_ssl_client_context client;
     br_x509_minimal_context x509;
     br_sslio_context io;
@@ -33,6 +37,8 @@ static struct connection *idle;
 static http_idle idle_hook;
 static void *idle_context;
 static bool stopped;
+static char old_hosts[OLD_HOSTS][128];
+static int old_hosts_next;
 
 void http_set_idle(http_idle hook, void *context)
 {
@@ -121,8 +127,65 @@ static const char *tls_error_name(int code)
     }
 }
 
+static const char *tls13_error_name(const struct tls13 *tls)
+{
+    switch (tls->error) {
+    case TLS13_ERR_CERTIFICATE:
+        return tls_error_name(tls->detail);
+    case TLS13_ERR_IO:
+        return "connection dropped during tls";
+    case TLS13_ERR_SIGNATURE:
+        return "server could not prove it owns its certificate";
+    case TLS13_ERR_DECRYPT:
+    case TLS13_ERR_FINISHED:
+        return "connection was damaged or changed on the way";
+    case TLS13_ERR_ALERT:
+        return "server refused the tls connection";
+    default:
+        return "tls failure";
+    }
+}
+
+static void tls_fail(struct connection *connection, struct http_result *result)
+{
+    if (connection->modern)
+        fail(result, "%s (tls 1.3 error %d, %d)", tls13_error_name(&connection->tls13), connection->tls13.error,
+             connection->tls13.detail);
+    else
+        fail(result, "%s (bearssl error %d)", tls_error_name(br_ssl_engine_last_error(&connection->client.eng)),
+             br_ssl_engine_last_error(&connection->client.eng));
+}
+
+static bool old_host(const char *host)
+{
+    for (int i = 0; i < OLD_HOSTS; i++)
+        if (!strcmp(old_hosts[i], host))
+            return true;
+    return false;
+}
+
+static bool start_tls13(struct connection *connection, const struct url *url)
+{
+    uint64_t now = unix_time();
+    struct tls13_io io = { &connection->socket, socket_read, socket_write };
+    struct tls13_trust trust = { flint_trust_anchors, flint_trust_anchor_count,
+                                 (uint32_t)(now / 86400 + UNIX_EPOCH_DAYS), (uint32_t)(now % 86400) };
+    unsigned char seed[64];
+    random_bytes(seed, sizeof(seed));
+    connection->tls = true;
+    connection->modern = true;
+    return tls13_connect(&connection->tls13, url->host, &io, &trust, seed);
+}
+
+static bool needs_old_tls(const struct tls13 *tls)
+{
+    return !stopped && !tls->encrypted_in &&
+           (tls->error == TLS13_ERR_VERSION || tls->error == TLS13_ERR_ALERT || tls->error == TLS13_ERR_IO);
+}
+
 static void start_tls(struct connection *connection, const struct url *url)
 {
+    connection->modern = false;
     br_ssl_client_init_full(&connection->client, &connection->x509, flint_trust_anchors, flint_trust_anchor_count);
     uint64_t now = unix_time();
     br_x509_minimal_set_time(&connection->x509, (uint32_t)(now / 86400 + UNIX_EPOCH_DAYS), (uint32_t)(now % 86400));
@@ -140,11 +203,15 @@ static bool connection_write(struct connection *connection, const char *data, si
 {
     if (!connection->tls)
         return tcp_send_all(connection->socket, data, length);
+    if (connection->modern)
+        return tls13_write(&connection->tls13, data, length);
     return br_sslio_write_all(&connection->io, data, length) == 0 && br_sslio_flush(&connection->io) == 0;
 }
 
 static long connection_read(struct connection *connection, char *data, size_t length)
 {
+    if (connection->modern)
+        return tls13_read(&connection->tls13, data, length);
     if (connection->tls) {
         int count = br_sslio_read(&connection->io, data, length);
         if (count >= 0)
@@ -324,8 +391,7 @@ static bool receive(struct connection *connection, struct response *response, st
         else if (count == 0)
             fail(result, "server closed the connection before the page finished");
         else if (connection->tls)
-            fail(result, "%s (bearssl error %d)", tls_error_name(br_ssl_engine_last_error(&connection->client.eng)),
-                 br_ssl_engine_last_error(&connection->client.eng));
+            tls_fail(connection, result);
         else
             fail(result, "connection lost");
         return false;
@@ -408,6 +474,7 @@ static bool parse_response(struct response *response, struct http_result *result
 static void close_connection(struct connection *connection)
 {
     tcp_close(connection->socket);
+    tls13_free(&connection->tls13);
     free(connection);
 }
 
@@ -445,16 +512,48 @@ static struct connection *open_connection(const struct url *url, struct http_res
     char address[16];
     format_ip(address, sizeof(address), ip);
     report(progress, context, "%s %s (%s)", url->https ? "securing" : "connected to", url->host, address);
-    if (url->https)
-        start_tls(connection, url);
+    if (!url->https)
+        return connection;
+    if (!old_host(url->host)) {
+        if (start_tls13(connection, url))
+            return connection;
+        if (!needs_old_tls(&connection->tls13)) {
+            tls_fail(connection, result);
+            close_connection(connection);
+            return 0;
+        }
+        tls13_free(&connection->tls13);
+        tcp_close(connection->socket);
+        report(progress, context, "trying tls 1.2 with %s", url->host);
+        connection->socket = tcp_open(url->host, url->port, &ip);
+        if (connection->socket < 0) {
+            fail(result, "cannot connect to %s", url->host);
+            free(connection);
+            return 0;
+        }
+    }
+    start_tls(connection, url);
+    if (br_sslio_flush(&connection->io) < 0) {
+        tls_fail(connection, result);
+        close_connection(connection);
+        return 0;
+    }
+    if (tls13_downgraded(connection->client.eng.server_random)) {
+        fail(result, "something between flint and %s is trying to weaken the connection", url->host);
+        close_connection(connection);
+        return 0;
+    }
+    if (!old_host(url->host)) {
+        str_copy(old_hosts[old_hosts_next], url->host, sizeof(old_hosts[0]));
+        old_hosts_next = (old_hosts_next + 1) % OLD_HOSTS;
+    }
     return connection;
 }
 
 static void tls_failure(struct connection *connection, struct http_result *result, const char *otherwise)
 {
     if (connection->tls)
-        fail(result, "%s (bearssl error %d)", tls_error_name(br_ssl_engine_last_error(&connection->client.eng)),
-             br_ssl_engine_last_error(&connection->client.eng));
+        tls_fail(connection, result);
     else
         fail(result, "%s", otherwise);
 }

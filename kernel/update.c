@@ -27,14 +27,25 @@ static int version_value(const char *text, size_t length)
     }
     int beta = 999;
     for (; i + 4 <= length; i++) {
-        if ((text[i] | 32) == 'b' && (text[i + 1] | 32) == 'e' && (text[i + 2] | 32) == 't' &&
-            (text[i + 3] | 32) == 'a') {
-            size_t n = i + 4;
+        if ((text[i] | 32) == 'd' && (text[i + 1] | 32) == 'e' && (text[i + 2] | 32) == 'v') {
+            size_t n = i + 3;
             while (n < length && (text[n] == ' ' || text[n] == '-'))
                 n++;
             beta = 0;
             while (n < length && text[n] >= '0' && text[n] <= '9')
                 beta = beta * 10 + text[n++] - '0';
+            break;
+        }
+        if ((text[i] | 32) == 'b' && (text[i + 1] | 32) == 'e' && (text[i + 2] | 32) == 't' &&
+            (text[i + 3] | 32) == 'a') {
+            size_t n = i + 4;
+            while (n < length && (text[n] == ' ' || text[n] == '-'))
+                n++;
+            beta = 500;
+            int number = 0;
+            while (n < length && text[n] >= '0' && text[n] <= '9')
+                number = number * 10 + text[n++] - '0';
+            beta += number;
             break;
         }
     }

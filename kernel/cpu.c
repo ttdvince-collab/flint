@@ -234,6 +234,8 @@ static bool needs_big_lock(const struct interrupt_frame *frame)
 {
     if (frame->vector == CORE_TIMER_VECTOR || frame->vector == SPURIOUS_VECTOR)
         return false;
+    if (frame->vector < 32 && (frame->cs & 3) != 3)
+        return false;
     if (frame->vector != 0x80)
         return true;
     switch (frame->rax) {

@@ -11,6 +11,7 @@ static void command_help(int argc, char **argv)
     (void)argv;
     puts("commands: help ls cat open write cp rm chmod whoami ps run net wifi dmesg lsdev echo uptime clear reboot shutdown");
     puts("programs: fetch web browser hello crash panic");
+    puts("open <app>.fli installs an app");
     puts("any program in bin/ can be started by name, for example: web example.com");
 }
 
@@ -270,7 +271,7 @@ static void launch(int argc, char **argv)
     args[0] = 0;
     for (int i = 0; i < argc && used < sizeof(args); i++)
         used += (size_t)format(args + used, sizeof(args) - used, i ? " %s" : "%s", argv[i]);
-    if (spawn(path, args) < 0)
+    if ((app_file(path) ? open_file(path) : spawn(path, args)) < 0)
         printf("%s: command not found\n", argv[0]);
 }
 

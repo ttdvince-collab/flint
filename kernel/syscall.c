@@ -35,11 +35,18 @@ static struct open_file *file_for(int fd)
     return file->node ? file : 0;
 }
 
-static int64_t sys_exit(int code)
+static bool close_slot(struct open_file *file)
 {
-    proc_exit(code);
-    reschedule[cpu_index()] = true;
-    return 0;
+    struct file_node *node = file->node;
+    bool saved = true;
+    file->node = 0;
+    if (node->dirty && fat_owns(node->name) && !proc_file_in_use(node)) {
+        saved = fat_save(fat_name(node->name), node->data, node->size);
+        if (!saved)
+            kprintf("disk: could not save %s\n", node->name);
+        node->dirty = false;
+    }
+    return saved;
 }
 
 static int64_t sys_write(int fd, uint64_t buffer, size_t length)
@@ -58,6 +65,17 @@ static int64_t sys_write(int fd, uint64_t buffer, size_t length)
     return (int64_t)written;
 }
 
+static int64_t sys_exit(int code)
+{
+    struct process *process = proc_current();
+    for (int fd = 3; fd < MAX_FILES; fd++)
+        if (process->files[fd].node)
+            close_slot(&process->files[fd]);
+    proc_exit(code);
+    reschedule[cpu_index()] = true;
+    return 0;
+}
+
 static int64_t sys_read(int fd, uint64_t buffer, size_t length)
 {
     struct open_file *file = file_for(fd);
@@ -66,6 +84,14 @@ static int64_t sys_read(int fd, uint64_t buffer, size_t length)
     size_t count = fs_read(file->node, file->offset, (void *)buffer, length);
     file->offset += count;
     return (int64_t)count;
+}
+
+static bool printable_name(const char *path)
+{
+    for (const char *c = path; *c; c++)
+        if ((unsigned char)*c < 32 || *c == 127)
+            return false;
+    return true;
 }
 
 static int64_t sys_open(uint64_t path_address, int flags)
@@ -82,7 +108,7 @@ static int64_t sys_open(uint64_t path_address, int flags)
     uint32_t user = process->euid;
     struct file_node *existing = fs_find(path);
     if (flags & FLINT_O_CREATE) {
-        if (existing ? !perm_can_write(existing, user) : !perm_can_create(path, user))
+        if (existing ? !perm_can_write(existing, user) : !printable_name(path) || !perm_can_create(path, user))
             return -1;
     } else if (!existing || !perm_can_read(existing, user)) {
         return -1;
@@ -107,14 +133,7 @@ static int64_t sys_close(int fd)
     struct open_file *file = file_for(fd);
     if (!file)
         return -1;
-    struct file_node *node = file->node;
-    file->node = 0;
-    if (node->dirty && fat_owns(node->name) && !proc_file_in_use(node)) {
-        if (!fat_save(fat_name(node->name), node->data, node->size))
-            kprintf("disk: could not save %s\n", node->name);
-        node->dirty = false;
-    }
-    return 0;
+    return close_slot(file) ? 0 : -1;
 }
 
 static int64_t sys_readdir(int index, uint64_t name, size_t size)
@@ -154,6 +173,8 @@ static int64_t sys_wifi(int op, uint64_t address, size_t size)
 static int64_t sys_install(int op, uint64_t address, size_t size)
 {
     if (size > 4096 || (size && !user_range(address, size)))
+        return -1;
+    if (op == INSTALL_RUN && proc_current()->uid != FLINT_ROOT)
         return -1;
     return install_call(op, size ? (void *)address : 0, size);
 }
@@ -275,23 +296,15 @@ static int64_t sys_fb_present(uint64_t pixels, int x, int y, int w, int h)
     struct surface *screen = fb_surface();
     if (!user_range(pixels, (size_t)screen->width * screen->height * 4))
         return -1;
-    if (x < 0) {
-        w += x;
-        x = 0;
-    }
-    if (y < 0) {
-        h += y;
-        y = 0;
-    }
-    if (x + w > screen->width)
-        w = screen->width - x;
-    if (y + h > screen->height)
-        h = screen->height - y;
-    if (w <= 0 || h <= 0)
+    int64_t left = x > 0 ? x : 0;
+    int64_t top = y > 0 ? y : 0;
+    int64_t right = (int64_t)x + w < screen->width ? (int64_t)x + w : screen->width;
+    int64_t bottom = (int64_t)y + h < screen->height ? (int64_t)y + h : screen->height;
+    if (right <= left || bottom <= top)
         return 0;
     spin_lock(&fb_lock);
     console_detach();
-    fb_blit_user((const uint32_t *)pixels, x, y, w, h);
+    fb_blit_user((const uint32_t *)pixels, (int)left, (int)top, (int)(right - left), (int)(bottom - top));
     spin_unlock(&fb_lock);
     return 0;
 }

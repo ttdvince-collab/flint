@@ -2,6 +2,7 @@
 
 #define END_OF_CHAIN 0x0ffffff8u
 #define CHAIN_END_MARK 0x0fffffffu
+#define MAX_CLUSTERS 0x0ffffff5u
 #define ENTRY_SIZE 32
 #define ATTR_LONG_NAME 0x0f
 #define ATTR_DIRECTORY 0x10
@@ -244,7 +245,7 @@ static bool walk_root(entry_visitor visit, void *context)
         for (int index = 0; index < per_cluster; index++) {
             const uint8_t *raw = cluster_buffer + index * ENTRY_SIZE;
             if (!raw[0])
-                return true;
+                break;
             if (raw[0] == 0xe5) {
                 current.slot_count = 0;
                 memset(units, 0, sizeof(units));
@@ -285,11 +286,11 @@ struct search {
 static bool match_name(const struct entry *entry, void *context)
 {
     struct search *search = context;
-    if (strcmp(entry->name, search->name))
-        return true;
-    search->found = *entry;
-    search->matched = true;
-    return false;
+    if (!strcmp(entry->name, search->name)) {
+        search->found = *entry;
+        search->matched = true;
+    }
+    return true;
 }
 
 static bool find_entry(const char *name, struct entry *out)
@@ -311,7 +312,7 @@ static bool short_name_taken(const struct entry *entry, void *context)
     return true;
 }
 
-static void make_short_name(const char *name, uint8_t out[12])
+static bool make_short_name(const char *name, uint8_t out[12])
 {
     memset(out, ' ', 11);
     out[11] = 0;
@@ -345,26 +346,30 @@ static void make_short_name(const char *name, uint8_t out[12])
         walk_root(short_name_taken, exact);
         if (!exact[11]) {
             memcpy(out, exact, 12);
-            return;
+            return true;
         }
     }
     for (int i = 0; dot && dot[1 + i] && i < 3; i++) {
         char upper = dot[1 + i] >= 'a' && dot[1 + i] <= 'z' ? (char)(dot[1 + i] - 32) : dot[1 + i];
         out[8 + i] = (uint8_t)((upper >= 'A' && upper <= 'Z') || (upper >= '0' && upper <= '9') ? upper : '_');
     }
-    for (int number = 1; number < 100; number++) {
-        int at = used;
+    for (int number = 1; number < 100000; number++) {
+        int digits = 1;
+        for (int rest = number / 10; rest; rest /= 10)
+            digits++;
+        int at = used < 7 - digits ? used : 7 - digits;
         out[at++] = '~';
-        if (number >= 10)
-            out[at++] = (uint8_t)('0' + number / 10);
-        out[at++] = (uint8_t)('0' + number % 10);
+        for (int i = digits - 1, rest = number; i >= 0; i--, rest /= 10)
+            out[at + i] = (uint8_t)('0' + rest % 10);
+        at += digits;
         for (int i = at; i < 8; i++)
             out[i] = ' ';
         out[11] = 0;
         walk_root(short_name_taken, out);
         if (!out[11])
-            return;
+            return true;
     }
+    return false;
 }
 
 static uint8_t short_checksum(const uint8_t *name)
@@ -444,13 +449,22 @@ static bool find_free_run(int needed, struct position *start)
         if (!read_cluster(cluster, cluster_buffer))
             return false;
         int run = 0;
+        bool ended = false;
         for (int index = 0; index < per_cluster; index++) {
             uint8_t first = cluster_buffer[index * ENTRY_SIZE];
+            ended = ended || first == 0;
             run = first == 0 || first == 0xe5 ? run + 1 : 0;
             if (run == needed) {
                 *start = (struct position){ cluster, index - needed + 1 };
                 return true;
             }
+        }
+        if (ended) {
+            for (int index = 0; index < per_cluster; index++)
+                if (!cluster_buffer[index * ENTRY_SIZE])
+                    cluster_buffer[index * ENTRY_SIZE] = 0xe5;
+            if (!write_cluster(cluster, cluster_buffer))
+                return false;
         }
         last = cluster;
         cluster = fat_get(cluster);
@@ -471,7 +485,8 @@ static bool create_entry(const char *name, uint32_t cluster, uint32_t size)
     int length = name_units(name, units);
     int long_count = (length + 12) / 13;
     uint8_t short_name[12];
-    make_short_name(name, short_name);
+    if (!make_short_name(name, short_name))
+        return false;
     struct position start;
     if (!find_free_run(long_count + 1, &start) || !read_cluster(start.cluster, cluster_buffer))
         return false;
@@ -560,26 +575,31 @@ bool fat_save(const char *name, const uint8_t *data, size_t size)
         return false;
     struct entry entry;
     if (find_entry(name, &entry)) {
-        if (entry.attributes & ATTR_DIRECTORY)
+        if ((entry.attributes & ATTR_DIRECTORY) || !update_entry(&entry, cluster, (uint32_t)size)) {
+            free_chain(cluster);
             return false;
-        uint32_t old = entry.cluster;
-        if (!update_entry(&entry, cluster, (uint32_t)size))
-            return false;
-        free_chain(old);
+        }
+        free_chain(entry.cluster);
         return true;
     }
-    return create_entry(name, cluster, (uint32_t)size);
+    if (!create_entry(name, cluster, (uint32_t)size)) {
+        free_chain(cluster);
+        return false;
+    }
+    return true;
 }
 
 bool fat_delete(const char *name)
 {
     struct entry entry;
-    if (!mounted || !find_entry(name, &entry) || (entry.attributes & ATTR_DIRECTORY))
-        return false;
-    if (!erase_entry(&entry))
-        return false;
-    free_chain(entry.cluster);
-    return true;
+    bool deleted = false;
+    while (mounted && find_entry(name, &entry)) {
+        if ((entry.attributes & ATTR_DIRECTORY) || !erase_entry(&entry))
+            return false;
+        free_chain(entry.cluster);
+        deleted = true;
+    }
+    return deleted;
 }
 
 struct loader {
@@ -618,6 +638,7 @@ static bool load_file(const struct entry *entry, void *context)
         cluster = fat_get(cluster);
     }
     kfree(own_buffer);
+    fs_truncate(node);
     fs_write(node, 0, data, offset);
     node->dirty = false;
     kfree(data);
@@ -649,6 +670,13 @@ static bool read_boot_sector(struct block_device *dev, uint64_t start)
         total <= volume.data_start || volume.cluster_bytes > 65536)
         return false;
     volume.cluster_count = (uint32_t)((total - volume.data_start) / volume.cluster_sectors);
+    uint64_t entries = (uint64_t)volume.fat_sectors * volume.sector_size / 4;
+    if (entries < 3)
+        return false;
+    if (volume.cluster_count > entries - 2)
+        volume.cluster_count = (uint32_t)(entries - 2);
+    if (volume.cluster_count > MAX_CLUSTERS)
+        volume.cluster_count = MAX_CLUSTERS;
     volume.next_free = 2;
     return true;
 }

@@ -33,8 +33,9 @@ struct elf_program {
 static bool valid_header(const struct elf_header *header, size_t size)
 {
     return size >= sizeof(*header) && !memcmp(header->ident, "\x7f" "ELF", 4) && header->ident[4] == 2 &&
-           header->type == 2 && header->machine == 0x3e &&
-           header->program_offset + (uint64_t)header->program_count * sizeof(struct elf_program) <= size;
+           header->type == 2 && header->machine == 0x3e && header->entry < USER_TOP &&
+           header->program_entry_size == sizeof(struct elf_program) && header->program_offset <= size &&
+           (uint64_t)header->program_count * sizeof(struct elf_program) <= size - header->program_offset;
 }
 
 bool elf_load(uint64_t space, const uint8_t *image, size_t size, uint64_t *entry, uint64_t *end)
@@ -48,8 +49,9 @@ bool elf_load(uint64_t space, const uint8_t *image, size_t size, uint64_t *entry
         const struct elf_program *program = &programs[i];
         if (program->type != PT_LOAD)
             continue;
-        if (program->offset + program->file_size > size || program->file_size > program->memory_size ||
-            program->vaddr + program->memory_size >= USER_TOP)
+        if (program->offset > size || program->file_size > size - program->offset ||
+            program->file_size > program->memory_size || program->vaddr >= USER_TOP ||
+            program->memory_size >= USER_TOP - program->vaddr)
             return false;
         if (!vmm_map_fresh(space, program->vaddr, program->memory_size))
             return false;

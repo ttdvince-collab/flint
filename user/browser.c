@@ -1,5 +1,6 @@
 #include <stdlib.h>
 
+#include "fli.h"
 #include "html.h"
 #include "http.h"
 #include "image.h"
@@ -697,6 +698,31 @@ static void finish_load(const struct http_result *result, uint64_t started)
                elapsed / 100 % 10);
 }
 
+static void save_package(const struct http_result *result)
+{
+    struct fli_package package;
+    const char *error;
+    if (!fli_parse(result->body, result->body_length, &package, &error)) {
+        show_error(result->url, error);
+        return;
+    }
+    struct flint_sysinfo info;
+    sysinfo(&info);
+    char name[FLINT_NAME_MAX];
+    format(name, sizeof(name), "%s%s.fli", info.disk_mounted ? "disk/" : "", package.info.name);
+    int fd = open(name, FLINT_O_CREATE);
+    bool ok = fd >= 0 && write(fd, result->body, result->body_length) == (long)result->body_length;
+    if (fd >= 0)
+        ok = close(fd) == 0 && ok;
+    if (!ok || open_file(name) < 0) {
+        show_error(result->url, "The app could not be saved.");
+        return;
+    }
+    char page_text[FLINT_NAME_MAX + 64];
+    format(page_text, sizeof(page_text), "<h1>App downloaded</h1><p>Saved as %s</p>", name);
+    show_html(page_text, result->url);
+}
+
 static void load(const char *url, const char *form_body)
 {
     str_copy(current_url, url, sizeof(current_url));
@@ -724,7 +750,9 @@ static void load(const char *url, const char *form_body)
     }
     str_copy(current_url, result.url, sizeof(current_url));
     const char *type = result.content_type;
-    if (!strncmp(type, "text/html", 9) || !strncmp(type, "application/xhtml", 17)) {
+    if (result.status == 200 && fli_detect(result.body, result.body_length)) {
+        save_package(&result);
+    } else if (!strncmp(type, "text/html", 9) || !strncmp(type, "application/xhtml", 17)) {
         set_source(result.body, result.url);
         result.body = 0;
     } else if (!strncmp(type, "text/", 5)) {

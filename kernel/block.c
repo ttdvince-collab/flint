@@ -50,7 +50,7 @@ static bool scan_gpt(struct block_device *dev, uint8_t *sector, uint64_t *start)
     uint64_t table = read64(sector + 72);
     uint32_t count = read32(sector + 80);
     uint32_t entry_size = read32(sector + 84);
-    if (entry_size < 128 || count > 256)
+    if (entry_size < 128 || entry_size > dev->sector_size || count > 256)
         return false;
     uint32_t per_sector = dev->sector_size / entry_size;
     for (uint32_t i = 0; i < count; i++) {
